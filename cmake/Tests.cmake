@@ -29,3 +29,11 @@ if(TARGET validator)
   add_dependencies(lf_host validator)
   add_test(NAME validator COMMAND validator "${out}/Live Formant.vst3")
 endif()
+
+add_executable(lf_abi tests/abi.cpp)
+add_dependencies(lf_abi engine)
+target_link_libraries(lf_abi PRIVATE "${core_lib}" ${platform})
+add_test(NAME bridge_layout
+  COMMAND cargo run --offline --locked --release --jobs 2 --example check_abi
+    --target ${arch} --target-dir "${cargo}-verification" -- "$<TARGET_FILE:lf_abi>"
+  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

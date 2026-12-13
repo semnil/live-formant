@@ -43,6 +43,8 @@ LFDisplay 48   sequence:u64  flags:u32  silent_out:u32  applied:[f64;2]  peak:f6
                rate:u32  frames:u32
 ```
 
+CTest runs [the layout check](../../examples/check_abi.rs) against the [native executable](../../tests/abi.cpp) before exchanging data. The comparison covers size, alignment and each field offset in these five records and the editor records `LFSink`, `LFAccess` and `LFDraw`. A same-size control swaps the first two `LFConfig` fields. Only the original records reach the engine.
+
 - In `LFParameter` the identifier also selects the localized name. Unit codes 0, 1 and 2 denote a switch, semitones and decibels respectively. Registry order is ascending identifier order.
 - Reserved fields are zero. Silence masks use the low bit for the first channel and the next bit for the second. Set only active bits. An unused plane is null. Sample count is per plane. The output mask describes this call alone.
 - `applied` holds signed semitones for the lower and upper bands after confidence and separation limits, before bypass blending. `peak` is the linear absolute maximum across final output channels. The final fields report the active rate and the most recent nonempty frame count. The sequence advances once per nonempty block. A new activation starts a new sequence and invalidates old reports.
