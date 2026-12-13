@@ -2,8 +2,10 @@
 // with no addresses, buffers, names or other data from the observed calls.
 #define WIN32_LEAN_AND_MEAN
 #include <cstdio>
-#include <detours.h>
 #include <windows.h>
+
+// Detours uses the architecture macros from the Windows SDK.
+#include <detours.h>
 
 namespace {
 enum : unsigned { Allocate = 1, Release = 2, Lock = 4, Wait = 8, IO = 16 };
