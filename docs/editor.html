@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Live Formant</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#283133;color:#f4f7f2;font:16px/1.55 -apple-system,"Segoe UI",Meiryo,system-ui,sans-serif}
+main {max-width:812px;margin:5vh auto;padding:16px 26px 26px}
+header,footer {display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+h1 {font-size:19px;letter-spacing:.01em;margin:0 auto 0 0}
+header {margin-bottom:16px}
+footer {margin-top:20px}
+label {display:flex;align-items:center;gap:10px}
+button,select {font:inherit;color:inherit;background:#303d3e;border:1px solid #98aaa6;border-radius:7px;min-height:44px;padding:6px 14px}
+button {cursor:pointer}
+select {max-width:100%}
+button:hover,select:hover{background:#405051}
+:focus-visible {outline:3px solid #ffc278;outline-offset:3px}
+#frame {overflow:auto;border-radius:12px;box-shadow:0 15px 36px #080f1260}
+#panel {width:760px;height:488px;position:relative;isolation:isolate}
+canvas {display:block;width:760px;height:488px}
+.hit {background:transparent!important;border:0;padding:0;position:absolute;touch-action:none;user-select:none;outline:none;cursor:pointer;margin:0;min-height:0}
+.horizontal {cursor:ew-resize}
+.vertical {cursor:ns-resize}
+.sr {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+p {color:#d1ddda;margin:14px 0 0;font-size:14px}
+#language{min-width:95px}
+#defaults {margin-left:auto}
+@media(max-width:811px){main{padding:10px;margin:0}#defaults{margin-left:0}#frame{border-radius:4px}label{flex-wrap:wrap}}
+@media(forced-colors:active){.hit:focus{outline:3px solid Highlight}}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title"></h1><label><span class="sr" id="languageLabel"></span><select id="language"><option lang="ja" value="ja">日本語</option><option lang="en" value="en">English</option></select></label></header>
+<div id="frame">
+<section id="panel" aria-label="Live Formant">
+<canvas width="1520" height="976" aria-hidden="true"></canvas>
+<div class="sr" id="status" role="status"></div><div class="sr" id="meter"></div>
+</section>
+</div>
+<footer><label><span id="scenarioLabel"></span><select id="scenario"></select></label><button id="defaults" type="button"></button></footer>
+<p id="help"></p>
+</main>
+<script>
+"use strict";
+const catalog = {
+  en:{
+    title:"Editor preview · No audio",language:"Language",scenario:"Simulated signal",defaults:"Reset preview",
+    help:"Drag a scale left or right and a dial up or down. Use the arrow keys for a step or hold Shift for fine adjustment. The triangle marks the applied shift. The meter uses simulated values.",
+    names:["Formant 1","Formant 2","Brightness","Output gain","Bypass"],
+    cases:["Speech","Weak tracking","Silence","Output overload","Invalid input","Processing fault","No display data","Edit rejected","State rejected","Acquiring","Processing idle","Unsupported sample rate"],
+    status:["Tracking","Reduced shift","No input","Tracking","Input error · Check source","Muted · Restart processing in host","No display data","Edit rejected · Try again","Restore failed · Settings kept","Analyzing","Standby","Unsupported sample rate"],
+    reset:"Reset",unit:"semitones",applied:"Applied",out:"Output peak",on:"On",off:"Off",dry:"Bypassed · Original level",over:"Overload",idle:"No data",silent:"Silent",held:"Muted",zero:"Neutral",tone:"Tone only",
+  },
+  ja:{
+    title:"操作見本 · 音は出ません",language:"言語",scenario:"入力と状態の見本",defaults:"見本を初期化",
+    help:"目盛りは左右、つまみは上下にドラッグします。矢印キーでも調整でき、Shift を押すと細かく動きます。三角の印は実際の移動量です。メーターには見本の値を使っています。",
+    names:["第1フォルマント","第2フォルマント","明るさ","出力音量","バイパス"],
+    cases:["発話中","追従が弱い","無音","音量超過","入力異常","処理異常","表示データなし","編集の拒否","設定の復元失敗","分析開始時","処理の休止","未対応のサンプルレート"],
+    status:["追従中","移動量を制限中","入力なし","追従中","入力異常 · 音源を確認","消音中 · ホストで処理を再開","表示データなし","編集できません · 再操作してください","復元失敗 · 元の設定を維持","分析中","待機中","未対応のサンプルレート"],
+    reset:"初期値に戻す",unit:"半音",applied:"適用",out:"出力ピーク",on:"オン",off:"オフ",dry:"バイパス中 · 原音の音量",over:"音量超過",idle:"情報なし",silent:"無音",held:"消音",zero:"変更なし",tone:"音色・音量のみ",
+  }
+};
+const defs=[
+  ["formantOne",100,-3,3,0],["formantTwo",101,-3,3,0],
+  ["brightness",102,-6,6,0],["outputGain",103,-24,6,0],["bypass",104,0,1,0]
+];
+const byId=id=>document.getElementById(id);
+const panel=byId("panel"), canvas=panel.querySelector("canvas");
+const pen=canvas.getContext("2d");
+const locale=location.hash.slice(1);
+let lang=Object.hasOwn(catalog,locale)?locale:(navigator.language.startsWith("ja")?"ja":"en");
+let words=catalog[lang],scenario=0,focus="",hover="",drag=null;
+const example=[1.25,-0.80,1.50,-3.00,0];
+let values=[...example];
+const objects=[];
+const ink="#172527",cream="#edf0e8",slate="#34484b",paper="#dfe4df";
+const upper="#ffba76",lower="#75dfcf",pale="#b8cbc7",warn="#ff9d88";
+const mono='"Menlo","Consolas",monospace',sans='"Avenir Next","Hiragino Sans",-apple-system,"Segoe UI",Meiryo,system-ui,sans-serif';
+const clamp=(v,lo,hi)=>Math.min(Math.max(v,lo),hi);
+const digits=(v,places=2)=>{const t=Math.abs(v).toFixed(places);return (Number(t)===0?"":v>0?"+":"−")+t};
+function rounded(x,y,w,h,r,fill,stroke,width=1){
+  pen.beginPath();pen.roundRect(x,y,w,h,r);
+  if(fill){pen.fillStyle=fill;pen.fill()}
+  if(stroke){pen.strokeStyle=stroke;pen.lineWidth=width;pen.stroke()}
+}
+function line(x,y,xx,yy,color,width=1){
+  pen.beginPath();pen.moveTo(x,y);pen.lineTo(xx,yy);pen.strokeStyle=color;pen.lineWidth=width;pen.stroke()
+}
+function arc(x,y,r,a,b,col,l=1,back=false){
+  pen.beginPath();pen.arc(x,y,r,a,b,back);pen.strokeStyle=col;pen.lineWidth=l;pen.stroke()
+}
+function disc(x,y,r,col){pen.beginPath();pen.arc(x,y,r,0,Math.PI*2);pen.fillStyle=col;pen.fill()}
+function text(t,x,y,size,col,weight=500,align="left",family=sans){
+  pen.fillStyle=col;pen.font=weight+" "+size+"px "+family;
+  pen.textAlign=align;pen.textBaseline="middle";
+  pen.fillText(t,x,y)
+}
+function vertical(y,h,a,b){
+  const g=pen.createLinearGradient(0,y,0,y+h);g.addColorStop(0,a);g.addColorStop(1,b);return g
+}
+function reset(x,y,j,dark){
+  const bright=hover==="reset"+j||focus==="reset"+j;
+  const col=dark?cream:ink;
+  if(bright)rounded(x-19,y-19,38,38,7,dark?"#405456":"#c1cfcc");
+  arc(x,y,8,-2.6,2.87,col,1.9);
+  line(x-7,y-4,x-7,y-11,col,2);
+  line(x-7,y-4,x,y-4,col,2)
+}
+function report(){
+  const muted=scenario===5, standby=scenario===10, unsupported=scenario===11;
+  const missing=scenario===6||standby||unsupported, quiet=scenario===2;
+  const direct=values[4]===1;
+  const shift=values[0]!==0||values[1]!==0;
+  const limited=scenario===1&&shift;
+  const inactive=muted||direct||quiet||missing||scenario===9;
+  const amounts=values.slice(0,2).map((v,i)=>inactive?null:v*(limited?(i===0?0.35:0):1));
+  const peak=missing?null:(quiet||muted)?-Infinity:(scenario===3?3.8:-9.6)+(direct?0:values[3]);
+  let message=words.status[scenario];
+  const alert=[4,5,7,8].includes(scenario)||unsupported;
+  if(!alert&&!missing){
+    if(direct)message=words.dry;
+    else if(!quiet&&scenario!==9&&!shift)message=values[2]||values[3]?words.tone:words.zero;
+  }
+  const color=alert?warn:missing?pale:(limited||inactive)?upper:lower;
+  return {muted,missing,quiet,direct,amounts,peak,message,color,alert}
+}
+function heading(){
+  rounded(0,0,760,488,12,vertical(0,485,"#f1f3ed","#cbd3cf"));
+  rounded(22,15,38,38,9,ink);
+  [9,19,25,12,20,7].forEach((h,i)=>rounded(29+i*4.35,34-h/2,2.7,h,1.3,i<3?upper:lower));
+  text("Live Formant",73,35,25,ink,750);
+  const direct=!!values[4];
+  rounded(550,12,188,44,9,direct?ink:"#f8faf6",direct?ink:"#788982");
+  const col=direct?cream:ink;
+  text(words.names[4],564,35,14,col,650);
+  text(direct?words.on:words.off,669,35,13,col,650,"right");
+  rounded(680,23,44,22,11,direct?upper:"#516366");
+  disc(direct?713:691,34,8,direct?ink:cream);
+}
+function slider(j,cy,color,info){
+  const value=values[j],applied=info.amounts[j];
+  text(words.names[j],37,cy-30,15,cream,650);
+  text(digits(value),35,cy+1,27,color,650,"left",mono);
+  text(words.unit,130,cy+5,13,pale,500);
+  text(words.applied,37,cy+33,13,pale,500);
+  text(applied===null?"—":digits(applied),102,cy+33,14,cream,600,"left",mono);
+  line(219,cy-34,219,cy+34,"#41575b");
+  const left=252,right=660,mid=456;
+  for(let i=-30;i<=30;i++){
+    const x=mid+i*6.8;
+    const major=i%10===0,half=i%5===0;
+    const l=major?12:half?8:4;
+    line(x,cy-7-l,x,cy-7,i===0?cream:major?pale:"#728989",major?1.6:1);
+    if(major)text(i===0?"0":digits(i/10,0),x,cy-33,13,i===0?cream:pale,550,"center",mono)
+  }
+  rounded(left-1,cy,410,6,3,"#09191b");
+  line(left,cy+3,right,cy+3,"#879a9a",2);
+  const x=mid+value*68;
+  line(mid,cy+3,x,cy+3,color,4);
+  line(mid,cy+8,mid,cy+16,"#99aaa7",1);
+  if(applied!==null){
+    const at=mid+68*applied;
+    pen.beginPath();pen.moveTo(at,cy+18);pen.lineTo(at+6,cy+28);pen.lineTo(at-6,cy+28);pen.closePath();
+    pen.fillStyle=cream;pen.fill()
+  }
+  rounded(x-10,cy-12,20,30,4,"#09191b");
+  rounded(x-9,cy-12,18,28,4,color);
+  line(x,cy-7,x,cy+11,ink,2);
+  reset(708,cy+1,j,true)
+}
+function knob(j,x){
+  const [,,lo,hi]=defs[j],y=355;
+  const cx=x+59;
+  const start=Math.PI*0.75, span=Math.PI*1.5;
+  const phi=v=>start+(v-lo)*span/(hi-lo);
+  const value=values[j],theta=phi(value);
+  const radial=(t,r)=>[cx+Math.cos(t)*r,y+Math.sin(t)*r];
+  for(let k=0;k<=24;k++){
+    let a=start+span*k/24;
+    line(...radial(a,46),...radial(a,k%4===0?52:49),slate,k%4===0?1.6:1)
+  }
+  arc(cx,y,40,start,start+span,"#5b716d",4);
+  arc(cx,y,40,phi(0),theta,"#126759",5,theta<phi(0));
+  disc(...radial(phi(0),40),3.2,ink);
+  disc(cx,y+3,34,"#9aa7a2");
+  disc(cx,y,34,vertical(y-34,68,"#425557","#19292c"));
+  disc(cx,y,29,vertical(y-29,58,"#293d41","#192a2d"));
+  line(...radial(theta,16),...radial(theta,30),cream,3.5);
+  text(digits(lo,0),cx-32,y+50,12,slate,600,"center",mono);
+  text(digits(hi,0),cx+32,y+50,12,slate,600,"center",mono);
+  text(words.names[j],x+124,324,15,ink,650);
+  text(digits(value),x+123,356,19,ink,700,"left",mono);
+  text("dB",x+199,358,13,slate,550);
+  reset(x+145,393,j,false)
+}
+function drawMeter(info){
+  const n=info.peak, over=n!==null&&n>=0;
+  const label=n===null?words.idle:n===-Infinity?(info.muted?words.held:words.silent):digits(n,1)+" dBFS";
+  text(words.out,505,324,15,ink,650);
+  text(n===null?"—":label,724,325,14,ink,600,"right",typeof n==="number"&&Number.isFinite(n)?mono:sans);
+  rounded(505,345,220,29,5,ink);
+  const floor=-36, step=210/-floor, width=4.55;
+  const edge=db=>510+(db-floor)*step;
+  for(let db=floor;db<0;db++){
+    const lit=n!==null&&n>db;
+    const tint=lit?(db< -6?lower:db< -1?upper:warn):"#425659";
+    rounded(edge(db)+(step-width)/2,351,width,17,1,tint)
+  }
+  for(const v of [floor,-24,-12,-6,0]){
+    const x=edge(v);
+    text(digits(v,0),x,388,11,slate,560,"center",mono)
+  }
+  if(over){
+    rounded(505,399,220,25,5,"#802913");
+    text("!   "+words.over,615,411.5,13,"#ffffff",650,"center")
+  }
+  const meterText=words.out+" "+label+(over?" · "+words.over:"");
+  if(byId("meter").textContent!==meterText)byId("meter").textContent=meterText
+}
+function draw(){
+  const info=report();
+  pen.setTransform(canvas.width/760,0,0,canvas.height/488,0,0);
+  pen.clearRect(0,0,760,488);
+  pen.lineCap="round";
+  heading();
+  rounded(16,68,728,214,9,vertical(68,214,"#1a3033","#142427"),"#081819",1);
+  line(34,175,726,175,"#41575b");
+  slider(0,121,upper,info);
+  slider(1,228,lower,info);
+  line(249,305,249,416,"#9eafac");
+  line(484,305,484,416,"#9eafac");
+  knob(2,20);knob(3,254);
+  drawMeter(info);
+  rounded(0,437,760,51,[0,0,12,12],ink);
+  if(info.alert)text("!",32,463,19,warn,750,"center");
+  else disc(32,462.5,5,info.color);
+  text(info.message,50,463,15,info.color,600);
+  text(info.missing?"—": "48 kHz   /   64 "+(lang==="ja"?"フレーム":"frames"),730,463,13,pale,500,"right",mono);
+  const status=info.message+(info.peak!==null&&info.peak>=0?" · "+words.over:"");
+  if(byId("status").textContent!==status)byId("status").textContent=status;
+  for(const o of objects){
+    const {id,j,x,y,w,h,el}=o;
+    if(id===focus){
+      const dark=j===4?info.direct:j<2;
+      rounded(x+2,y+2,w-4,h-4,7,null,dark?"#ffffff":"#004f50",2.5)
+    }
+    if(id.startsWith("reset")){el.title=words.names[j]+" · "+words.reset;el.setAttribute("aria-label",el.title)}
+    else if(j===4){el.setAttribute("aria-pressed",String(!!values[j]));el.setAttribute("aria-label",words.names[4])}
+    else{
+      const unit=j<2?words.unit:"dB";
+      el.setAttribute("aria-label",words.names[j]);
+      el.setAttribute("aria-valuenow",String(values[j]));
+      const suffix=j<2?" · "+words.applied+" "+(info.amounts[j]===null?"—":digits(info.amounts[j])+" "+unit):"";
+      el.setAttribute("aria-valuetext",digits(values[j])+" "+unit+suffix)
+    }
+  }
+}
+function setValue(j,raw){
+  if(scenario===7||!Number.isFinite(raw))return;
+  values[j]=clamp(Math.round(raw*100)/100,defs[j][2],defs[j][3]);
+  draw()
+}
+function endDrag(revert){
+  if(!drag)return;
+  const last=drag;
+  drag=null;
+  if(last.el.hasPointerCapture(last.pointer))last.el.releasePointerCapture(last.pointer);
+  if(revert)setValue(last.j,last.start)
+}
+function control(id,j,x,y,w,h,action){
+  const el=document.createElement(action?"button":"div");
+  el.className="hit"+(action?"":j<2?" horizontal":" vertical");
+  el.id=id;
+  Object.assign(el.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px"});
+  if(action){el.type="button";el.onclick=()=>{if(!drag)action()}}
+  else{
+    el.tabIndex=0;el.setAttribute("role","slider");
+    el.setAttribute("aria-valuemin",defs[j][2]);el.setAttribute("aria-valuemax",defs[j][3]);
+    el.setAttribute("aria-orientation",j<2?"horizontal":"vertical");
+    el.onkeydown=e=>{
+      if(e.isComposing)return;
+      if(e.key==="Escape"&&drag){endDrag(true);e.preventDefault();return}
+      if(drag||e.metaKey||e.altKey||e.ctrlKey)return;
+      const step=e.shiftKey?0.01:0.1;
+      const moves={ArrowRight:step,ArrowUp:step,ArrowLeft:-step,ArrowDown:-step,PageUp:1,PageDown:-1};
+      if(Object.hasOwn(moves,e.key))setValue(j,values[j]+moves[e.key]);
+      else if(e.key==="Home")setValue(j,defs[j][2]);
+      else if(e.key==="End")setValue(j,defs[j][3]);
+      else return;
+      e.preventDefault()
+    };
+    el.onpointerdown=e=>{
+      if(drag||e.button!==0||!e.isPrimary||scenario===7)return;
+      el.focus();el.setPointerCapture(e.pointerId);
+      drag={pointer:e.pointerId,el,j,start:values[j],x:e.clientX,y:e.clientY};
+      if(j<2&&!e.shiftKey){
+        const local=e.clientX-panel.getBoundingClientRect().left;
+        if(Math.abs(local-(456+values[j]*68))>10)setValue(j,(local-456)/68)
+      }
+      e.preventDefault()
+    };
+    el.onpointermove=e=>{
+      if(!drag||drag.el!==el||drag.pointer!==e.pointerId)return;
+      const delta=j<2?(e.clientX-drag.x)/68:(drag.y-e.clientY)*(defs[j][3]-defs[j][2])/180;
+      drag.x=e.clientX;drag.y=e.clientY;
+      drag.rest=(drag.rest||0)+delta*(e.shiftKey?0.1:1);
+      const before=values[j];
+      setValue(j,before+drag.rest);
+      drag.rest=values[j]===defs[j][2]||values[j]===defs[j][3]?0:drag.rest-(values[j]-before)
+    };
+    el.onpointerup=e=>{if(drag&&e.pointerId===drag.pointer)endDrag(false)};
+    el.onpointercancel=el.onlostpointercapture=e=>{if(drag&&e.pointerId===drag.pointer)endDrag(false)}
+  }
+  el.onfocus=()=>{focus=id;draw()};
+  el.onblur=()=>{if(drag&&drag.el===el)endDrag(false);focus="";draw()};
+  el.onpointerenter=()=>{hover=id;draw()};
+  el.onpointerleave=()=>{hover="";draw()};
+  panel.append(el);
+  objects.push({el,id,j,x,y,w,h})
+}
+control("bypass",4,550,12,188,44,()=>setValue(4,1-values[4]));
+for(let j=0;j<4;j++){
+  const xy=[[232,79,448,84],[232,186,448,84],[22,296,114,123],[256,296,114,123]][j];
+  control(defs[j][0],j,...xy);
+  const resetAt=[[686,100],[686,207],[143,371],[377,371]][j];
+  control("reset"+j,j,...resetAt,44,44,()=>setValue(j,defs[j][4]))
+}
+function localize(){
+  document.documentElement.lang=lang;words=catalog[lang];
+  byId("language").value=lang;
+  for(const id of ["title","defaults","help"])byId(id).textContent=words[id];
+  byId("languageLabel").textContent=words.language;
+  byId("scenarioLabel").textContent=words.scenario;
+  byId("scenario").replaceChildren(...words.cases.map((t,i)=>new Option(t,String(i))));
+  byId("scenario").value=String(scenario);
+  draw()
+}
+byId("scenario").onchange=e=>{endDrag(false);scenario=Number(e.target.value);draw()};
+byId("language").onchange=e=>{endDrag(false);lang=e.target.value;localize()};
+byId("defaults").onclick=()=>{endDrag(false);values=[...example];scenario=0;localize()};
+window.addEventListener("blur",()=>endDrag(false));
+localize();
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+# Cargo and CMake build output. Keep Cargo.lock and CMakePresets.json tracked.
+target
+/build
+/build-*
+/out
+cmake-build-*
+CMakeFiles
+CMakeCache.txt
+cmake_install.cmake
+CMakeUserPresets.json
+compile_commands.json
+
+# Plug-in bundles, distribution packages and debugging symbols
+/dist
+*.vst3
+*.component
+*.clap
+*.dSYM
+*.pdb
+
+# Machine-specific tools and editor state
+.DS_Store
+Thumbs.db
+.vs
+*.vcxproj.user
+xcuserdata
+*.xcuserstate
+DerivedData
+.claude/settings.local.json
+node_modules
+
+# Private workspace data and signing material
+/reference
+/work
+/recordings
+/measurements
+*.log
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.p8
+*.key
