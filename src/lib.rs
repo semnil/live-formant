@@ -4,7 +4,12 @@ pub mod engine;
 pub mod parameters;
 pub mod signal;
 
-#[cfg(feature = "clap")]
+// Unwinding must stop on the Rust side of a non-unwinding ABI.
+fn boundary<T>(failure: T, operation: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).unwrap_or(failure)
+}
+
+#[cfg(any(test, feature = "clap"))]
 mod clap;
 
 pub mod editor;

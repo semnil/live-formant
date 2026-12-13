@@ -179,6 +179,10 @@ fn bridge_validation() {
         block.output[0] = v.as_mut_ptr().add(1);
         assert_eq!(lf_process(a, &block, &mut report), -1);
         assert_eq!(v, [0.25; 6]);
+        v = [0.1, 0.2, 0.3, 0.4, -1., 0.25];
+        assert_eq!(lf_process_host(a, &block, &mut report), 0);
+        assert_eq!(v, [0.1, 0.1, 0.2, 0.3, 0.4, 0.25]);
+        v[0] = 0.25;
         block.input[0] = ptr::null();
         block.silent_in = 1;
         assert_eq!(lf_process(a, &block, &mut report), 0);

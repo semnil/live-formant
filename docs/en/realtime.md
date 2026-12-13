@@ -23,7 +23,7 @@ Adapters convert their buffer descriptions to non-owning spans. Read both input 
 | Start or reset | Clear histories, counters, filters, fault and meter state. Seed the controls from the latest valid settings. |
 | Render | Consume a complete snapshot if present. Apply events by offset. Read input, update analysis and process the same frame. Keep all histories across calls. |
 | Stop | Clear transient state. Preserve requested controls. No delayed block is waiting to drain. |
-| Unsupported rate at preparation | Reject before activation. Remain stopped, retain requested controls and report the error to the host. No audio is due. If called anyway, return an error, zero only verified writable output spans and never copy input, even in bypass. |
+| Unsupported rate at preparation | Reject before activating the audio engine. Remain stopped, retain requested controls and report the error to the host. No audio is due. If called anyway, return an error, zero only verified writable output spans and never copy input, even in bypass. |
 | Change rate or layout | Stop and prepare again before the next start. Reject unsupported changes before using the new buffers. |
 | Release | Wait for active calls to finish on the control side, then free storage. Never destroy from a callback. |
 
@@ -41,7 +41,7 @@ The callback performs no heap allocation or release, locks, waits, unbounded ret
 
 Use separate channels per instance. Recall and accepted-value feedback use independent triple buffers. Publish summaries through a single pending display slot in shared memory when local. The audio writer accumulates the maximum peak and transient warning bits until the slot is free. Write the full record before publishing readiness with release ordering. A single consumer acquires readiness, copies the record and releases the slot. The writer never alters a published record or waits for the reader. With remote transport, successful enqueue transfers ownership. The receiver combines pending records before display. On attach discard stale records and require a fresh sequence before showing telemetry.
 
-A reset clears signal state without clearing accepted values. Reject invalid buffer descriptions before reading any samples. For valid calls, consume host requests even if the internal mute is latched. Output priority is internal mute, invalid input repair, completed bypass, neutral copy, then filtered or fading audio. Track actual output for the meter and silence mask in every path. Invalid input has priority over any direct copy, including bypass. A latched mute survives state recall and edits.
+A reset clears signal state without clearing accepted values. If the host can request a reset during render, publish it atomically. The audio owner applies it before the next block. Keep events scheduled after the request and discard earlier pending events. Reject invalid buffer descriptions before reading any samples. For valid calls, consume host requests even if the internal mute is latched. Output priority is internal mute, invalid input repair, completed bypass, neutral copy, then filtered or fading audio. Track actual output for the meter and silence mask in every path. Invalid input has priority over any direct copy, including bypass. A latched mute survives state recall and edits.
 
 ## Direct signal and decay
 

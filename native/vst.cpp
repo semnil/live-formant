@@ -35,26 +35,51 @@ class Processor final : public AudioEffect {
   DataExchangeQueueID queue = InvalidDataExchangeQueueID;
   double peak = 0;
   uint32 warnings = 0;
-  bool active = false;
+  bool active = false, configured = false, restart = false;
+  bool send(const LFDisplay &d) {
+    DataExchangeBlock block{};
+    if (exchange->lockBlock(queue, &block) != kResultTrue)
+      return false;
+    bool valid = block.data && block.size == sizeof(d);
+    if (valid)
+      std::memcpy(block.data, &d, sizeof(d));
+    return exchange->freeBlock(queue, block.blockID, valid) == kResultTrue &&
+           valid;
+  }
   void publish(LFDisplay d) {
     if (!exchange || queue == InvalidDataExchangeQueueID)
       return;
     peak = std::max(peak, d.peak);
     warnings |= d.flags & (8 | 64);
-    DataExchangeBlock block{};
-    if (exchange->lockBlock(queue, &block) != kResultTrue)
+    // No empty render publishes a display. Reserve an all-zero block as
+    // a restart marker and retry it before any post-reset readings.
+    if (restart && !send({}))
       return;
-    bool valid = block.data && block.size == sizeof(d);
-    if (valid) {
-      d.peak = peak;
-      d.flags |= warnings;
-      std::memcpy(block.data, &d, sizeof(d));
-    }
-    if (exchange->freeBlock(queue, block.blockID, valid) == kResultTrue &&
-        valid) {
+    restart = false;
+    d.peak = peak;
+    d.flags |= warnings;
+    if (send(d)) {
       peak = 0;
       warnings = 0;
     }
+  }
+  static tresult reject(ProcessData &d) {
+    if (d.numSamples > 0 && d.numOutputs == 1 && d.outputs &&
+        d.symbolicSampleSize == kSample32) {
+      auto &out = d.outputs[0];
+      if (out.channelBuffers32 && out.numChannels >= 1 &&
+          out.numChannels <= 2) {
+        out.silenceFlags = 0;
+        for (int j = 0; j < out.numChannels; j++) {
+          auto dest = out.channelBuffers32[j];
+          if (dest && uintptr_t(dest) % alignof(float) == 0) {
+            std::fill_n(dest, d.numSamples, 0.f);
+            out.silenceFlags |= 1u << j;
+          }
+        }
+      }
+    }
+    return kResultFalse;
   }
   bool automation(IParameterChanges *changes, uint32 frames) {
     if (!changes)
@@ -135,15 +160,22 @@ public:
     return size == kSample32 ? kResultTrue : kResultFalse;
   }
   tresult PLUGIN_API setupProcessing(ProcessSetup &s) override {
+    if (active)
+      return kResultFalse;
+    configured = false;
     if (!lf::rateOK(s.sampleRate) || s.symbolicSampleSize != kSample32 ||
         s.maxSamplesPerBlock <= 0)
       return kResultFalse;
-    return AudioEffect::setupProcessing(s);
+    auto result = AudioEffect::setupProcessing(s);
+    configured = result == kResultOk;
+    return result;
   }
   tresult PLUGIN_API setActive(TBool on) override {
     if (bool(on) == active)
       return kResultOk;
-    if (on) {
+    // Some hosts activate the component after probing unsupported rates.
+    // Only a successful setup can create a processor or start a stream.
+    if (on && configured) {
       if (!core.prepare(processSetup.sampleRate,
                         processSetup.maxSamplesPerBlock, channels))
         return kResultFalse;
@@ -165,29 +197,34 @@ public:
     return AudioEffect::setActive(on);
   }
   tresult PLUGIN_API setProcessing(TBool on) override {
-    if (on && core.audio && lf_reset(core.audio))
-      return kResultFalse;
+    if (on) {
+      if (!active || !core.audio || lf_reset(core.audio))
+        return kResultFalse;
+      peak = 0;
+      warnings = 0;
+      restart = true;
+    }
     return kResultOk;
   }
   uint32 PLUGIN_API getTailSamples() override {
-    return lf::tail(uint32(processSetup.sampleRate));
+    return configured ? lf::tail(uint32(processSetup.sampleRate)) : 0;
   }
   uint32 PLUGIN_API getLatencySamples() override { return 0; }
   tresult PLUGIN_API process(ProcessData &d) override {
-    if (!core.audio || d.numSamples < 0 ||
+    if (!active || !core.audio || d.numSamples < 0 ||
         uint32(d.numSamples) > core.cfg.max_frames)
-      return kResultFalse;
+      return reject(d);
     LFBlock b{};
     b.frames = uint32(d.numSamples);
     if (b.frames) {
       if (d.numInputs != 1 || d.numOutputs != 1 || !d.inputs || !d.outputs ||
           d.symbolicSampleSize != kSample32)
-        return kResultFalse;
+        return reject(d);
       auto &in = d.inputs[0];
       auto &out = d.outputs[0];
       if (in.numChannels != int32(core.cfg.channels) ||
           out.numChannels != in.numChannels || !out.channelBuffers32)
-        return kResultFalse;
+        return reject(d);
       b.silent_in = uint32(in.silenceFlags) & ((1u << core.cfg.channels) - 1);
       for (int j = 0; j < in.numChannels; j++) {
         b.input[j] = in.channelBuffers32 ? in.channelBuffers32[j] : nullptr;
@@ -196,14 +233,11 @@ public:
     }
     if (!automation(d.inputParameterChanges, b.frames)) {
       core.events.clear();
-      for (auto p : b.output)
-        if (p)
-          std::fill_n(p, b.frames, 0.f);
-      return kResultFalse;
+      return reject(d);
     }
     LFDisplay report{};
     if (!core.process(b, report))
-      return kResultFalse;
+      return reject(d);
     if (b.frames) {
       d.outputs[0].silenceFlags = report.silent_out;
       publish(report);
@@ -231,7 +265,7 @@ public:
 };
 class Controller final : public EditController, public IDataExchangeReceiver {
 public:
-  uint64_t generation = 0, stream = 0, rejected = 0;
+  uint64_t generation = 0, stream = 0, resets = 0, rejected = 0;
   bool opened = false;
   LFDisplay latest{};
   static FUnknown *create(void *) {
@@ -277,6 +311,7 @@ public:
                               TBool &background) override {
     background = false;
     opened = true;
+    ++resets;
     latest = {};
     ++stream;
   }
@@ -295,6 +330,12 @@ public:
       if (blocks[i].data && blocks[i].size == sizeof(latest)) {
         LFDisplay d{};
         std::memcpy(&d, blocks[i].data, sizeof(d));
+        if (!d.sequence && !d.frames) {
+          latest = {};
+          ++resets;
+          ++stream;
+          continue;
+        }
         d.peak = std::max(latest.peak, d.peak);
         d.flags |= latest.flags & (8 | 64);
         latest = d;
@@ -310,7 +351,7 @@ class View final : public EditorView, public IPlugViewContentScaleSupport {
   Controller *owner;
   void *view = nullptr;
   double scale = 1;
-  uint64_t seen = 0, stream = 0, generation = 0;
+  uint64_t seen = 0, stream = 0, resets = 0, generation = 0;
   lf::Values last{};
   bool fresh = true;
   uint64_t rejected = 0;
@@ -332,10 +373,15 @@ class View final : public EditorView, public IPlugViewContentScaleSupport {
     auto ctrl = self->owner;
     if (!self->view)
       return;
-    if (self->stream != ctrl->stream) {
+    if (self->stream != ctrl->stream || (self->fresh && ctrl->stream)) {
       self->stream = ctrl->stream;
       self->seen = 0;
-      lf_view_stream(self->view, ctrl->opened ? 3 : 1);
+      if (self->resets != ctrl->resets || (self->fresh && ctrl->opened)) {
+        self->resets = ctrl->resets;
+        lf_view_stream(self->view, 3);
+      }
+      if (!ctrl->opened)
+        lf_view_stream(self->view, 1);
     }
     if (self->fresh) {
       self->rejected = ctrl->rejected;

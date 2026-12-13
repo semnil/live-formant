@@ -93,6 +93,8 @@ int32_t lf_reset(void *audio);
 
 int32_t lf_destroy(void *audio, void *control);
 
+int32_t lf_process_host(void *audio, const LFBlock *block, LFDisplay *report);
+
 int32_t lf_process(void *audio, const LFBlock *block, LFDisplay *report);
 
 int32_t lf_read(void *control, double *values, LFDisplay *display);

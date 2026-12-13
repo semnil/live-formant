@@ -17,26 +17,35 @@ unsafe extern "C" {
     fn lf_view_destroy(view: *mut c_void) -> i32;
     fn lf_view_visible(view: *mut c_void, visible: bool) -> i32;
     fn lf_view_resize(view: *mut c_void, w: u32, h: u32, scale: f64) -> i32;
-    fn lf_view_sync(view: *mut c_void, values: *const f64, display: *const LFDisplay) -> i32;
+    pub(super) fn lf_view_sync(
+        view: *mut c_void,
+        values: *const f64,
+        display: *const LFDisplay,
+    ) -> i32;
     fn lf_view_stream(view: *mut c_void, state: u32) -> i32;
     fn lf_view_watch(view: *mut c_void, poll: extern "C" fn(*mut c_void));
     fn lf_locale() -> u32;
 }
 extern "C" fn supported(_: P, api: *const c_char, floating: bool) -> bool {
-    !floating && matches_id(api, API)
+    crate::boundary(false, || !floating && matches_id(api, API))
 }
 extern "C" fn preferred(_: P, api: *mut *const c_char, f: *mut bool) -> bool {
-    if f.is_null() || api.is_null() {
-        return false;
-    }
-    // SAFETY: host gives separate out parameters.
-    unsafe {
-        *api = API.as_ptr().cast();
-        *f = false
-    }
-    true
+    crate::boundary(false, || {
+        if f.is_null() || api.is_null() {
+            return false;
+        }
+        // SAFETY: host gives separate out parameters.
+        unsafe {
+            *api = API.as_ptr().cast();
+            *f = false
+        }
+        true
+    })
 }
 extern "C" fn gui_create(p: P, api: *const c_char, floating: bool) -> bool {
+    guarded(p, false, || gui_create_inner(p, api, floating))
+}
+fn gui_create_inner(p: P, api: *const c_char, floating: bool) -> bool {
     if !supported(p, api, floating) {
         return false;
     }
@@ -54,41 +63,49 @@ extern "C" fn gui_create(p: P, api: *const c_char, floating: bool) -> bool {
     true
 }
 pub(super) extern "C" fn gui_destroy(p: P) {
-    // SAFETY: detach before invoking callbacks to prevent double destruction.
-    let g = unsafe { core::mem::take(&mut *instance(p).gui.get()) };
-    if !g.view.is_null() {
-        unsafe {
-            lf_view_destroy(g.view);
+    crate::boundary((), || {
+        // SAFETY: detach before invoking callbacks to prevent double destruction.
+        let g = unsafe { core::mem::take(&mut *instance(p).gui.get()) };
+        if !g.view.is_null() {
+            unsafe {
+                lf_view_destroy(g.view);
+            }
         }
-    }
+    })
 }
 fn dimensions(scale: f64) -> (u32, u32) {
     ((760. * scale).round() as u32, (488. * scale).round() as u32)
 }
 extern "C" fn scale(p: P, v: f64) -> bool {
-    if !cfg!(windows) || !(0.5..=8.).contains(&v) {
-        return false;
-    }
-    // SAFETY: CLAP GUI lifecycle is serialized by the host.
-    let g = unsafe { &mut *instance(p).gui.get() };
-    let (w, h) = dimensions(v);
-    if !g.view.is_null() && unsafe { lf_view_resize(g.view, w, h, v) } != 0 {
-        return false;
-    }
-    g.scale = v;
-    true
+    guarded(p, false, || {
+        if !cfg!(windows) || !(0.5..=8.).contains(&v) {
+            return false;
+        }
+        // SAFETY: CLAP GUI lifecycle is serialized by the host.
+        let g = unsafe { &mut *instance(p).gui.get() };
+        let (w, h) = dimensions(v);
+        if !g.view.is_null() && unsafe { lf_view_resize(g.view, w, h, v) } != 0 {
+            return false;
+        }
+        g.scale = v;
+        true
+    })
 }
 extern "C" fn get_size(p: P, w: *mut u32, h: *mut u32) -> bool {
-    if w.is_null() || h.is_null() {
-        return false;
-    }
-    // SAFETY: caller owns both dimensions.
-    unsafe { (*w, *h) = dimensions((*instance(p).gui.get()).scale) }
-    true
+    guarded(p, false, || {
+        if w.is_null() || h.is_null() {
+            return false;
+        }
+        // SAFETY: caller owns both dimensions.
+        unsafe { (*w, *h) = dimensions((*instance(p).gui.get()).scale) }
+        true
+    })
 }
 extern "C" fn set_size(p: P, w: u32, h: u32) -> bool {
-    // SAFETY: main-thread read only.
-    unsafe { dimensions((*instance(p).gui.get()).scale) == (w, h) }
+    guarded(p, false, || {
+        // SAFETY: main-thread read only.
+        unsafe { dimensions((*instance(p).gui.get()).scale) == (w, h) }
+    })
 }
 extern "C" fn fixed(_: P) -> bool {
     false
@@ -101,17 +118,22 @@ extern "C" fn transient(_: P, _: *const clap_window) -> bool {
 }
 extern "C" fn suggest(_: P, _: *const c_char) {}
 extern "C" fn begin(c: *mut c_void, id: u32) -> i32 {
-    send(c, id, CLAP_EVENT_PARAM_GESTURE_BEGIN, 0.)
+    guarded(c.cast(), -1, || {
+        send(c, id, CLAP_EVENT_PARAM_GESTURE_BEGIN, 0.)
+    })
 }
 extern "C" fn change(c: *mut c_void, id: u32, v: f64) -> i32 {
-    send(c, id, CLAP_EVENT_PARAM_VALUE, v)
+    guarded(c.cast(), -1, || send(c, id, CLAP_EVENT_PARAM_VALUE, v))
 }
 extern "C" fn end(c: *mut c_void, id: u32) -> i32 {
-    send(c, id, CLAP_EVENT_PARAM_GESTURE_END, 0.)
+    guarded(c.cast(), -1, || {
+        send(c, id, CLAP_EVENT_PARAM_GESTURE_END, 0.)
+    })
 }
 fn send(c: *mut c_void, id: u32, kind: u32, value: f64) -> i32 {
     let s = instance(c.cast());
     if !s.edits.push(Message {
+        generation: s.edits.generation.load(Relaxed),
         kind: kind as u16,
         id,
         value,
@@ -122,6 +144,9 @@ fn send(c: *mut c_void, id: u32, kind: u32, value: f64) -> i32 {
     0
 }
 extern "C" fn poll(c: *mut c_void) {
+    guarded(c.cast(), (), || poll_inner(c))
+}
+fn poll_inner(c: *mut c_void) {
     let s = instance(c.cast());
     // SAFETY: poll is installed only for the life of the attached main-thread view.
     unsafe {
@@ -134,6 +159,7 @@ extern "C" fn poll(c: *mut c_void) {
         let reset = s.reset_count.load(Acquire);
         if reset != g.reset_count {
             lf_view_stream(g.view, 3);
+            g.prev = 3;
             g.reset_count = reset;
             g.seq = 0;
         }
@@ -172,6 +198,9 @@ extern "C" fn poll(c: *mut c_void) {
     }
 }
 extern "C" fn parent(p: P, window: *const clap_window) -> bool {
+    guarded(p, false, || parent_inner(p, window))
+}
+fn parent_inner(p: P, window: *const clap_window) -> bool {
     // SAFETY: a nonfloating CLAP parent exposes a pointer through the matching
     // platform member. The native view copies the sink and holds no stack data.
     unsafe {
@@ -214,10 +243,10 @@ fn visible(p: P, v: bool) -> bool {
     }
 }
 extern "C" fn show(p: P) -> bool {
-    visible(p, true)
+    guarded(p, false, || visible(p, true))
 }
 extern "C" fn hide(p: P) -> bool {
-    visible(p, false)
+    guarded(p, false, || visible(p, false))
 }
 pub static GUI: clap_plugin_gui = clap_plugin_gui {
     is_api_supported: Some(supported),

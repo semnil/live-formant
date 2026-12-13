@@ -28,50 +28,68 @@ struct Model {
     editor: Editor,
     sink: LFSink,
     scene: Scene,
+    poisoned: bool,
     dispatch: bool,
     pending: Option<Values>,
 }
-fn call(ptr: *mut c_void, f: impl FnOnce(&mut Model) -> i32) -> i32 {
+fn guarded(ptr: *mut c_void, f: impl FnOnce() -> i32) -> i32 {
     if ptr.is_null() {
         return -1;
     }
-    // SAFETY: the main thread owns this token and no borrow survives a sink call.
-    catch_unwind(AssertUnwindSafe(|| f(unsafe { &mut *ptr.cast::<Model>() }))).unwrap_or(-6)
+    // SAFETY: the main thread owns the model through the call. No borrow
+    // survives a sink callback or unwinding of the operation.
+    let model = ptr.cast::<Model>();
+    if unsafe { (*model).poisoned } {
+        return -6;
+    }
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        unsafe { (*model).poisoned = true };
+        -6
+    })
+}
+fn call(ptr: *mut c_void, f: impl FnOnce(&mut Model) -> i32) -> i32 {
+    // SAFETY: guarded checks the token and these operations do not call the sink.
+    guarded(ptr, || f(unsafe { &mut *ptr.cast::<Model>() }))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_model_create(locale: u32, sink: *const LFSink) -> *mut c_void {
-    if sink.is_null() || locale > 1 {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the owner guarantees the callback context until destroy.
-    let sink = unsafe { sink.read() };
-    if sink.begin.is_none() || sink.change.is_none() || sink.end.is_none() {
-        return std::ptr::null_mut();
-    }
-    let mut editor = Editor::default();
-    editor.ja = locale == 1;
-    Box::into_raw(Box::new(Model {
-        editor,
-        sink,
-        scene: Scene::default(),
-        dispatch: false,
-        pending: None,
-    }))
-    .cast()
+    crate::boundary(std::ptr::null_mut(), || {
+        if sink.is_null() || locale > 1 {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: the owner guarantees the callback context until destroy.
+        let sink = unsafe { sink.read() };
+        if sink.begin.is_none() || sink.change.is_none() || sink.end.is_none() {
+            return std::ptr::null_mut();
+        }
+        let mut editor = Editor::default();
+        editor.ja = locale == 1;
+        Box::into_raw(Box::new(Model {
+            editor,
+            sink,
+            scene: Scene::default(),
+            poisoned: false,
+            dispatch: false,
+            pending: None,
+        }))
+        .cast()
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_model_destroy(ptr: *mut c_void) {
-    if !ptr.is_null() {
-        // SAFETY: called once after detaching and cancelling timers.
-        unsafe {
-            lf_model_input(ptr, 4, -1, 0., 0., false);
-            drop(Box::from_raw(ptr.cast::<Model>()))
+    crate::boundary((), || {
+        if !ptr.is_null() {
+            // SAFETY: called once after detaching and cancelling timers.
+            unsafe {
+                lf_model_input(ptr, 4, -1, 0., 0., false);
+                drop(Box::from_raw(ptr.cast::<Model>()))
+            }
         }
-    }
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn lf_model_hit(x: f64, y: f64) -> i32 {
-    hit(x, y)
+    crate::boundary(-1, || hit(x, y))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_model_input(
@@ -85,7 +103,7 @@ pub unsafe extern "C" fn lf_model_input(
     if !x.is_finite() || !y.is_finite() || ptr.is_null() {
         return -1;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    guarded(ptr, || {
         let model = ptr.cast::<Model>();
         // SAFETY: limit the model borrow to action collection. Host calls may echo values.
         let (sink, old, actions) = unsafe {
@@ -131,8 +149,7 @@ pub unsafe extern "C" fn lf_model_input(
             m.editor.update(Some(v), None, Instant::now())
         }
         if failed { -1 } else { 0 }
-    }))
-    .unwrap_or(-6)
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_model_sync(
@@ -203,4 +220,34 @@ pub unsafe extern "C" fn lf_model_scene(ptr: *mut c_void, out: *mut *const LFDra
         unsafe { out.write(m.scene.0.as_ptr()) }
         m.scene.0.len() as i32
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_view_only_allows_disposal() {
+        extern "C" fn gesture(_: *mut c_void, _: u32) -> i32 {
+            0
+        }
+        extern "C" fn value(_: *mut c_void, _: u32, _: f64) -> i32 {
+            0
+        }
+        let sink = LFSink {
+            context: std::ptr::null_mut(),
+            begin: Some(gesture),
+            change: Some(value),
+            end: Some(gesture),
+        };
+        // SAFETY: create and destroy a single local model on its owner thread.
+        unsafe {
+            let view = lf_model_create(0, &sink);
+            assert_eq!(lf_model_stream(view, 3), 0);
+            assert_eq!(call(view, |_| panic!("test view failure")), -6);
+            assert_eq!(lf_model_stream(view, 3), -6);
+            assert_eq!(lf_model_input(view, 4, -1, 0., 0., false), -6);
+            lf_model_destroy(view);
+        }
+    }
 }

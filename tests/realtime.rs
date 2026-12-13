@@ -53,6 +53,12 @@ fn allocation_free_render_and_stale_display() {
         assert_eq!(lf_create(&cfg, &mut a, &mut c), 0);
         assert_eq!(lf_start(a), 0);
         MONITOR.set(true);
+        drop(std::hint::black_box(Box::new(1_u64)));
+        MONITOR.set(false);
+        assert!(HEAP.swap(0, Relaxed) >= 2);
+        let mut crossed = block;
+        crossed.output.swap(0, 1);
+        MONITOR.set(true);
         for i in 0..1024 {
             for (j, x) in l.iter_mut().enumerate() {
                 *x = (((i * 64 + j) as f32 * 0.125).sin()) * 0.2;
@@ -60,6 +66,7 @@ fn allocation_free_render_and_stale_display() {
             assert_eq!(lf_process(a, &block, &mut d), 0);
             assert!(r.iter().all(|&x| x == 0.));
         }
+        assert_eq!(lf_process_host(a, &crossed, &mut d), 0);
         assert_eq!(lf_reset(a), 0);
         MONITOR.set(false);
         assert_eq!(HEAP.load(Relaxed), 0);

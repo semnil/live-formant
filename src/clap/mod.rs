@@ -16,7 +16,7 @@ use core::{
     ffi::{CStr, c_char, c_void},
     ptr::{null, null_mut},
     sync::atomic::{
-        AtomicU32, AtomicU64, AtomicUsize,
+        AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
 };
@@ -69,11 +69,13 @@ fn matches_id(s: *const c_char, key: &[u8]) -> bool {
     !s.is_null() && unsafe { CStr::from_ptr(s).to_bytes_with_nul() == key }
 }
 extern "C" fn factory(id: *const c_char) -> *const c_void {
-    if matches_id(id, CLAP_PLUGIN_FACTORY_ID) {
-        (&FACTORY as *const clap_plugin_factory).cast()
-    } else {
-        null()
-    }
+    crate::boundary(null(), || {
+        if matches_id(id, CLAP_PLUGIN_FACTORY_ID) {
+            (&FACTORY as *const clap_plugin_factory).cast()
+        } else {
+            null()
+        }
+    })
 }
 static FACTORY: clap_plugin_factory = clap_plugin_factory {
     get_plugin_count: Some(plugin_count),
@@ -89,6 +91,7 @@ extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const clap_p
 
 #[derive(Clone, Copy, Default)]
 struct Message {
+    generation: u64,
     kind: u16,
     id: u32,
     value: f64,
@@ -98,10 +101,14 @@ struct Edits {
     buf: UnsafeCell<[Message; QUEUE]>,
     write: AtomicUsize,
     read: AtomicUsize,
+    generation: AtomicU64,
+    // Consumer-only. Finish gestures already announced to the host on recall.
+    open: core::cell::Cell<Option<u32>>,
     // Producer-only overflow slot. Keep room in the ring for this value and end.
     deferred: core::cell::Cell<Option<Message>>,
 }
 impl Edits {
+    #[cfg(feature = "native")]
     fn push(&self, msg: Message) -> bool {
         let w = self.write.load(Relaxed);
         let free = QUEUE - w.wrapping_sub(self.read.load(Acquire));
@@ -136,17 +143,25 @@ impl Edits {
         self.write.store(w.wrapping_add(1), Release);
         true
     }
-    fn drain(&self, out: O, mut accepted: impl FnMut(u32, f64)) {
+    fn drain(&self, end: usize, out: O, mut accepted: impl FnMut(u32, f64)) {
         // SAFETY: the host supplies an output list valid for this flush/process.
         let Some(push) = (unsafe { out.as_ref() }).and_then(|x| x.try_push) else {
             return;
         };
         let mut r = self.read.load(Relaxed);
-        let end = self.write.load(Acquire);
+        let generation = self.generation.load(Acquire);
         while r != end {
             // SAFETY: only the consumer can release a published slot. CLAP copies
             // each accepted event before the callback returns.
             let msg = unsafe { (*self.buf.get())[r % QUEUE] };
+            let kind = msg.kind as u32;
+            if msg.generation != generation
+                && !(kind == CLAP_EVENT_PARAM_GESTURE_END && self.open.get() == Some(msg.id))
+            {
+                r = r.wrapping_add(1);
+                self.read.store(r, Release);
+                continue;
+            }
             let mut h = clap_event_header {
                 size: 0,
                 time: 0,
@@ -178,8 +193,10 @@ impl Edits {
             if !ok {
                 break;
             }
-            if msg.kind as u32 == CLAP_EVENT_PARAM_VALUE {
-                accepted(msg.id, msg.value)
+            match kind {
+                CLAP_EVENT_PARAM_GESTURE_BEGIN => self.open.set(Some(msg.id)),
+                CLAP_EVENT_PARAM_GESTURE_END => self.open.set(None),
+                _ => accepted(msg.id, msg.value),
             }
             r = r.wrapping_add(1);
             self.read.store(r, Release)
@@ -193,12 +210,15 @@ struct Audio {
     events: Vec<LFEvent>,
     max: u32,
     running: bool,
+    #[cfg(test)]
+    panic_on_process: bool,
     quiet: u32,
     rate: u32,
 }
 #[repr(C)]
 struct Instance {
     api: clap_plugin,
+    poisoned: AtomicBool,
     host: *const clap_host,
     channels: AtomicU32,
     audio: UnsafeCell<Audio>,
@@ -208,8 +228,10 @@ struct Instance {
     reset_count: AtomicU64,
     tail: AtomicU32,
     control: core::cell::Cell<*mut c_void>,
+    #[cfg(feature = "native")]
     gui: UnsafeCell<Gui>,
 }
+#[cfg(feature = "native")]
 #[derive(Default)]
 struct Gui {
     created: bool,
@@ -223,6 +245,16 @@ struct Gui {
 fn instance<'a>(p: P) -> &'a Instance {
     // SAFETY: api is the first field. Host retains the object until destroy.
     unsafe { &*p.cast::<Instance>() }
+}
+fn guarded<T>(p: P, failure: T, operation: impl FnOnce() -> T) -> T {
+    let s = instance(p);
+    if !s.poisoned.load(Acquire) {
+        if let Ok(value) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)) {
+            return value;
+        }
+        s.poisoned.store(true, Release);
+    }
+    failure
 }
 impl Instance {
     fn snapshot(&self) -> Values {
@@ -247,6 +279,7 @@ impl Instance {
                 .as_ref()
         }
     }
+    #[cfg(feature = "native")]
     fn notify(&self) {
         if let Some(cb) = self
             .host_ext::<clap_host_params>(CLAP_EXT_PARAMS)
@@ -262,6 +295,9 @@ extern "C" fn create(
     host: *const clap_host,
     id: *const c_char,
 ) -> P {
+    crate::boundary(null(), || create_inner(host, id))
+}
+fn create_inner(host: *const clap_host, id: *const c_char) -> P {
     if !matches_id(id, ID.to_bytes_with_nul()) || host.is_null() {
         return null();
     }
@@ -270,6 +306,7 @@ extern "C" fn create(
         return null();
     }
     let mut s = Box::new(Instance {
+        poisoned: false.into(),
         api: clap_plugin {
             desc: &DESC.0,
             plugin_data: null_mut(),
@@ -292,12 +329,15 @@ extern "C" fn create(
             buf: UnsafeCell::new([Message::default(); QUEUE]),
             write: 0.into(),
             read: 0.into(),
+            generation: 0.into(),
+            open: Default::default(),
             deferred: Default::default(),
         },
         state: 0.into(),
         reset_count: 0.into(),
         tail: 0.into(),
         control: core::cell::Cell::new(null_mut()),
+        #[cfg(feature = "native")]
         gui: Default::default(),
     });
     s.api.plugin_data = (&raw mut *s).cast();
@@ -308,12 +348,17 @@ extern "C" fn init(_: P) -> bool {
 }
 extern "C" fn main_thread(_: P) {}
 extern "C" fn destroy(p: P) {
-    gui_destroy(p);
-    deactivate(p);
-    // SAFETY: destroy is the final call on the allocated instance.
-    unsafe { drop(Box::from_raw(p.cast_mut().cast::<Instance>())) }
+    crate::boundary((), || {
+        gui_destroy(p);
+        deactivate(p);
+        // SAFETY: destroy is the final call on the allocated instance.
+        unsafe { drop(Box::from_raw(p.cast_mut().cast::<Instance>())) }
+    })
 }
 extern "C" fn activate(p: P, rate: f64, min: u32, max: u32) -> bool {
+    guarded(p, false, || activate_inner(p, rate, min, max))
+}
+fn activate_inner(p: P, rate: f64, min: u32, max: u32) -> bool {
     let s = instance(p);
     // SAFETY: activate and deactivate run exclusively while not processing.
     let a = unsafe { &mut *s.audio.get() };
@@ -352,6 +397,9 @@ extern "C" fn activate(p: P, rate: f64, min: u32, max: u32) -> bool {
     true
 }
 extern "C" fn deactivate(p: P) {
+    crate::boundary((), || deactivate_inner(p))
+}
+fn deactivate_inner(p: P) {
     let s = instance(p);
     // SAFETY: the host has joined all processing callbacks.
     unsafe {
@@ -370,6 +418,9 @@ extern "C" fn deactivate(p: P) {
     }
 }
 extern "C" fn start(p: P) -> bool {
+    guarded(p, false, || start_inner(p))
+}
+fn start_inner(p: P) -> bool {
     let s = instance(p);
     // SAFETY: exclusive audio owner, control values supplied on the stack.
     unsafe {
@@ -380,32 +431,41 @@ extern "C" fn start(p: P) -> bool {
 
         a.running = lf_reset(a.handle) == 0;
         a.quiet = 0;
-        s.reset_count.fetch_add(1, Release);
-        s.state.store(3, Release);
+        if a.running {
+            s.reset_count.fetch_add(1, Release);
+            s.state.store(3, Release);
+        }
         a.running
     }
 }
 extern "C" fn stop(p: P) {
-    let s = instance(p);
-    // SAFETY: serialized with process and reset.
-    unsafe {
-        let a = &mut *s.audio.get();
-        if a.running {
-            lf_reset(a.handle);
-            a.running = false
+    guarded(p, (), || {
+        let s = instance(p);
+        // SAFETY: serialized with process and reset.
+        unsafe {
+            let a = &mut *s.audio.get();
+            if a.running {
+                lf_reset(a.handle);
+                a.running = false
+            }
         }
-    }
-    s.state.store(1, Release)
+        s.state.store(1, Release)
+    })
 }
 extern "C" fn reset(p: P) {
+    guarded(p, (), || reset_inner(p))
+}
+fn reset_inner(p: P) {
     let s = instance(p);
     // SAFETY: serialized by the host with audio calls.
     unsafe {
         let a = &mut *s.audio.get();
-        if !a.handle.is_null() {
-            lf_reset(a.handle);
+        if !a.handle.is_null() && lf_reset(a.handle) == 0 {
             a.quiet = 0;
-            s.state.store(3, Release)
+            s.reset_count.fetch_add(1, Release);
+            if a.running {
+                s.state.store(3, Release)
+            }
         }
     }
 }
@@ -413,34 +473,13 @@ extern "C" fn reset(p: P) {
 // The host serializes flush and process. CLAP lists are already ordered.
 fn events(s: &Instance, a: &mut Audio, input: I, out: O, frames: u32) -> bool {
     a.events.clear();
-    let mut put = |time: u32, id: u32, x: f64| {
-        if let Some(j) = index(id)
-            && x.is_finite()
-        {
-            let v = REGISTRY[j].clamp(x);
-            if a.handle.is_null() {
-                s.update(j, v);
-                return;
-            }
-            let e = LFEvent::step(time, j, v);
-            if let Some(slot) = a
-                .events
-                .iter_mut()
-                .rev()
-                .take_while(|z| z.offset == time)
-                .find(|z| z.id == id)
-            {
-                *slot = e
-            } else {
-                a.events.push(e)
-            }
-        }
-    };
-    s.edits.drain(out, |id, x| put(0, id, x));
-    // SAFETY: CLAP borrows event headers from the host for this callback.
-    if let Some(list) = unsafe { input.as_ref() }
-        && let (Some(size), Some(get)) = (list.size, list.get)
-    {
+    let mut first = [None; N];
+    // Validate and compact the entire host list before sending any edit.
+    // Offset zero uses stack storage, including during inactive flush.
+    if let Some(list) = unsafe { input.as_ref() } {
+        let (Some(size), Some(get)) = (list.size, list.get) else {
+            return false;
+        };
         let mut last = 0;
         for i in 0..unsafe { size(input) } {
             let event = unsafe { get(input, i) };
@@ -448,6 +487,14 @@ fn events(s: &Instance, a: &mut Audio, input: I, out: O, frames: u32) -> bool {
                 return false;
             }
             let h = unsafe { event.read_unaligned() };
+            let time = if frames == 0 { 0 } else { h.time };
+            if h.size < size_of::<clap_event_header>() as u32
+                || time >= frames.max(1)
+                || time < last
+            {
+                return false;
+            }
+            last = time;
             if h.space_id != 0 || h.type_ as u32 != CLAP_EVENT_PARAM_VALUE {
                 continue;
             }
@@ -458,41 +505,130 @@ fn events(s: &Instance, a: &mut Audio, input: I, out: O, frames: u32) -> bool {
             if ev.note_id != -1 || ev.channel != -1 || ev.port_index != -1 || ev.key != -1 {
                 continue;
             }
-            let time = if frames == 0 { 0 } else { h.time };
-            if time >= frames.max(1) || time < last {
-                return false;
+            let Some(j) = index(ev.param_id) else {
+                continue;
+            };
+            if !ev.value.is_finite() {
+                continue;
             }
-            last = time;
-            put(time, ev.param_id, ev.value)
+            let v = REGISTRY[j].clamp(ev.value);
+            if time == 0 {
+                first[j] = Some(v);
+                continue;
+            }
+            let e = LFEvent::step(time, j, v);
+            if let Some(slot) = a
+                .events
+                .iter_mut()
+                .rev()
+                .take_while(|z| z.offset == time)
+                .find(|z| z.id == e.id)
+            {
+                *slot = e;
+            } else {
+                a.events.push(e);
+            }
         }
+    }
+    let end = s.edits.write.load(Acquire);
+    if !a.handle.is_null() && !begin_clap_block(a.handle) {
+        return false;
+    }
+    let mut edits = [None; N];
+    s.edits.drain(end, out, |id, x| {
+        if let Some(j) = index(id) {
+            edits[j] = Some(x);
+        }
+    });
+    let later = a.events.len();
+    for j in 0..N {
+        if let Some(v) = first[j].or(edits[j]) {
+            if a.handle.is_null() {
+                s.update(j, v);
+            } else {
+                a.events.push(LFEvent::step(0, j, v));
+            }
+        }
+    }
+    if later > 0 && later < a.events.len() {
+        a.events.rotate_left(later);
     }
     true
 }
+
+// Only the declared output is needed on error. Audio samples may be in-place.
+fn reject(b: &clap_process) -> i32 {
+    // SAFETY: host-provided descriptors and writable sample extents are valid
+    // for the declared counts. Never follow missing or misaligned pointers.
+    unsafe {
+        if b.audio_outputs_count != 0
+            && b.audio_outputs.is_aligned()
+            && let Some(out) = b.audio_outputs.as_mut()
+            && (1..=2).contains(&out.channel_count)
+            && !out.data32.is_null()
+            && out.data32.is_aligned()
+        {
+            out.constant_mask = 0;
+            for j in 0..out.channel_count as usize {
+                let dest = *out.data32.add(j);
+                if !dest.is_null() && dest.is_aligned() {
+                    dest.write_bytes(0, b.frames_count as usize);
+                    out.constant_mask |= 1 << j;
+                }
+            }
+        }
+    }
+    CLAP_PROCESS_ERROR as i32
+}
+
 extern "C" fn process(p: P, data: *const clap_process) -> i32 {
+    // SAFETY: the host keeps the descriptor and its planes alive through return.
+    let Some(b) = (unsafe { data.as_ref() }) else {
+        return CLAP_PROCESS_ERROR as i32;
+    };
+    let result = guarded(p, CLAP_PROCESS_ERROR as i32, || render(p, b));
+    if result == CLAP_PROCESS_ERROR as i32 {
+        reject(b)
+    } else {
+        result
+    }
+}
+
+fn render(p: P, b: &clap_process) -> i32 {
     let s = instance(p);
     // SAFETY: process has exclusive access to Audio. The host supplies all
     // plane pointer arrays for the declared channel counts. The engine checks
     // their sample spans, including in-place pairs, before loading samples.
     unsafe {
-        let Some(b) = data.as_ref() else { return 0 };
         let a = &mut *s.audio.get();
+        #[cfg(test)]
+        if core::mem::take(&mut a.panic_on_process) {
+            panic!("test processing failure");
+        }
         if !a.running
             || b.frames_count > a.max
             || b.audio_inputs_count != 1
             || b.audio_outputs_count != 1
+            || !b.audio_inputs.is_aligned()
+            || !b.audio_outputs.is_aligned()
         {
-            return 0;
+            return CLAP_PROCESS_ERROR as i32;
         }
-        let (Some(input), Some(out)) = (b.audio_inputs.as_ref(), b.audio_outputs.as_mut()) else {
-            return 0;
+        let (Some(input), Some(output)) = (
+            b.audio_inputs.as_ref().copied(),
+            b.audio_outputs.as_ref().copied(),
+        ) else {
+            return CLAP_PROCESS_ERROR as i32;
         };
         let ch = s.channels.load(Acquire);
         if ch != input.channel_count
-            || ch != out.channel_count
+            || ch != output.channel_count
             || input.data32.is_null()
-            || out.data32.is_null()
+            || output.data32.is_null()
+            || !input.data32.is_aligned()
+            || !output.data32.is_aligned()
         {
-            return 0;
+            return CLAP_PROCESS_ERROR as i32;
         }
         let mut block = LFBlock {
             frames: b.frames_count,
@@ -505,27 +641,25 @@ extern "C" fn process(p: P, data: *const clap_process) -> i32 {
         };
         for j in 0..ch as usize {
             block.input[j] = *input.data32.add(j);
-            block.output[j] = *out.data32.add(j)
+            block.output[j] = *output.data32.add(j)
         }
-        out.constant_mask = 0;
+        if plane_copies(&block, ch as usize).is_none() {
+            return CLAP_PROCESS_ERROR as i32;
+        }
+        (*b.audio_outputs).constant_mask = 0;
         let mut display = LFDisplay::default();
         let result = if events(s, a, b.in_events, b.out_events, b.frames_count) {
             block.events = a.events.as_ptr();
             block.count = a.events.len() as u32;
-            lf_process(a.handle, &block, &mut display)
+            render_clap_block(a.handle, &block, &mut display)
         } else {
             -1
         };
         if result < 0 {
-            for &dest in &block.output[..ch as usize] {
-                if !dest.is_null() && dest.is_aligned() {
-                    dest.write_bytes(0, block.frames as usize)
-                }
-            }
             return CLAP_PROCESS_ERROR as i32;
         }
         if block.frames > 0 {
-            out.constant_mask = display.silent_out as u64;
+            (*b.audio_outputs).constant_mask = display.silent_out as u64;
             if display.silent_out == (1 << ch) - 1 && display.flags & 1 != 0 && result == 0 {
                 a.quiet = a.quiet.saturating_add(block.frames)
             } else {
@@ -543,6 +677,9 @@ extern "C" fn process(p: P, data: *const clap_process) -> i32 {
     }
 }
 extern "C" fn flush(p: P, input: I, out: O) {
+    guarded(p, (), || flush_inner(p, input, out))
+}
+fn flush_inner(p: P, input: I, out: O) {
     let s = instance(p);
     // SAFETY: flush is exclusive with process. An inactive instance runs on
     // the main thread. An active instance sends control-only blocks.
@@ -558,7 +695,7 @@ extern "C" fn flush(p: P, input: I, out: O) {
                 output: [null_mut(); 2],
                 events: a.events.as_ptr(),
             };
-            lf_process(a.handle, &b, &mut LFDisplay::default());
+            render_clap_block(a.handle, &b, &mut LFDisplay::default());
         }
     }
 }
@@ -576,6 +713,9 @@ extern "C" fn count(_: P) -> u32 {
     N as u32
 }
 extern "C" fn info(_: P, i: u32, out: *mut clap_param_info) -> bool {
+    crate::boundary(false, || info_inner(i, out))
+}
+fn info_inner(i: u32, out: *mut clap_param_info) -> bool {
     let Some(param) = REGISTRY.get(i as usize) else {
         return false;
     };
@@ -605,15 +745,20 @@ extern "C" fn info(_: P, i: u32, out: *mut clap_param_info) -> bool {
     true
 }
 extern "C" fn value(p: P, id: u32, out: *mut f64) -> bool {
-    let Some(j) = index(id) else { return false };
-    if out.is_null() {
-        return false;
-    }
-    // SAFETY: main-thread callback with caller-owned result.
-    unsafe { out.write(instance(p).snapshot()[j]) };
-    true
+    guarded(p, false, || {
+        let Some(j) = index(id) else { return false };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: main-thread callback with caller-owned result.
+        unsafe { out.write(instance(p).snapshot()[j]) };
+        true
+    })
 }
 extern "C" fn to_text(_: P, id: u32, v: f64, out: *mut c_char, len: u32) -> bool {
+    crate::boundary(false, || to_text_inner(id, v, out, len))
+}
+fn to_text_inner(id: u32, v: f64, out: *mut c_char, len: u32) -> bool {
     let Some(j) = index(id) else { return false };
     if out.is_null() || !v.is_finite() {
         return false;
@@ -630,6 +775,9 @@ extern "C" fn to_text(_: P, id: u32, v: f64, out: *mut c_char, len: u32) -> bool
     )
 }
 extern "C" fn from_text(_: P, id: u32, text: *const c_char, out: *mut f64) -> bool {
+    crate::boundary(false, || from_text_inner(id, text, out))
+}
+fn from_text_inner(id: u32, text: *const c_char, out: *mut f64) -> bool {
     let Some(j) = index(id) else { return false };
     if text.is_null() || out.is_null() {
         return false;
@@ -663,6 +811,9 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
 };
 
 extern "C" fn save(p: P, out: *const clap_ostream) -> bool {
+    guarded(p, false, || save_inner(p, out))
+}
+fn save_inner(p: P, out: *const clap_ostream) -> bool {
     // SAFETY: CLAP streams and their methods are borrowed for this call only.
     unsafe {
         let Some(write) = out.as_ref().and_then(|o| o.write) else {
@@ -681,6 +832,9 @@ extern "C" fn save(p: P, out: *const clap_ostream) -> bool {
     true
 }
 extern "C" fn load(p: P, input: *const clap_istream) -> bool {
+    guarded(p, false, || load_inner(p, input))
+}
+fn load_inner(p: P, input: *const clap_istream) -> bool {
     let s = instance(p);
     // SAFETY: read into a fixed bounded buffer. One extra byte detects a
     // trailing suffix without accepting any prefix of an oversized payload.
@@ -718,8 +872,17 @@ extern "C" fn load(p: P, input: *const clap_istream) -> bool {
                 gui::lf_view_recall(view);
             }
         }
-        if !s.control.get().is_null() {
-            lf_values(s.control.get(), v.as_ptr());
+        s.edits.generation.fetch_add(1, Release);
+        s.edits.deferred.set(None);
+        if !s.control.get().is_null() && lf_values(s.control.get(), v.as_ptr()) != 0 {
+            return false;
+        }
+        #[cfg(feature = "native")]
+        {
+            let view = (*s.gui.get()).view;
+            if !view.is_null() {
+                gui::lf_view_sync(view, v.as_ptr(), null());
+            }
         }
         for (j, x) in v.into_iter().enumerate() {
             s.update(j, x)
@@ -749,6 +912,9 @@ extern "C" fn port_count(_: P, _: bool) -> u32 {
     1
 }
 extern "C" fn port_get(p: P, i: u32, input: bool, out: *mut clap_audio_port_info) -> bool {
+    guarded(p, false, || port_get_inner(p, i, input, out))
+}
+fn port_get_inner(p: P, i: u32, input: bool, out: *mut clap_audio_port_info) -> bool {
     if i != 0 || out.is_null() {
         return false;
     }
@@ -770,6 +936,9 @@ extern "C" fn config_count(_: P) -> u32 {
     2
 }
 extern "C" fn config_get(_: P, i: u32, out: *mut clap_audio_ports_config) -> bool {
+    crate::boundary(false, || config_get_inner(i, out))
+}
+fn config_get_inner(i: u32, out: *mut clap_audio_ports_config) -> bool {
     if i >= 2 || out.is_null() {
         return false;
     }
@@ -792,18 +961,20 @@ extern "C" fn config_get(_: P, i: u32, out: *mut clap_audio_ports_config) -> boo
     true
 }
 extern "C" fn config_select(p: P, id: u32) -> bool {
-    let s = instance(p);
-    if !s.control.get().is_null() || !(1..=2).contains(&id) {
-        return false;
-    }
-    s.channels.store(id, Release);
-    true
+    guarded(p, false, || {
+        let s = instance(p);
+        if !s.control.get().is_null() || !(1..=2).contains(&id) {
+            return false;
+        }
+        s.channels.store(id, Release);
+        true
+    })
 }
 extern "C" fn latency(_: P) -> u32 {
     0
 }
 extern "C" fn tail(p: P) -> u32 {
-    instance(p).tail.load(Acquire)
+    guarded(p, 0, || instance(p).tail.load(Acquire))
 }
 static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
     count: Some(port_count),
@@ -820,6 +991,9 @@ fn address<T>(s: &'static T) -> *const c_void {
     (s as *const T).cast()
 }
 extern "C" fn extension(_: P, id: *const c_char) -> *const c_void {
+    crate::boundary(null(), || extension_inner(id))
+}
+fn extension_inner(id: *const c_char) -> *const c_void {
     if matches_id(id, CLAP_EXT_PARAMS) {
         return address(&PARAMS);
     }
@@ -850,3 +1024,55 @@ use gui::gui_destroy;
 fn gui_destroy(_: P) {}
 #[cfg(feature = "native")]
 mod gui;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_panic_silences_and_disables_instance() {
+        // SAFETY: the test host contains only null pointers, optional callbacks
+        // and a version. No host extension is requested during this test.
+        let host = clap_host {
+            clap_version: VERSION,
+            ..unsafe { core::mem::zeroed() }
+        };
+        let p = create(&FACTORY, &host, ID.as_ptr());
+        assert!(!p.is_null() && init(p) && config_select(p, 1));
+        assert!(activate(p, 48000., 1, 4) && start(p));
+        let mut samples = [0.5f32; 4];
+        let mut plane = samples.as_mut_ptr();
+        let mut out = clap_audio_buffer {
+            data32: &mut plane,
+            data64: null_mut(),
+            channel_count: 1,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let input = out;
+        let data = clap_process {
+            steady_time: -1,
+            frames_count: 4,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            audio_inputs: &input,
+            audio_outputs: &mut out,
+            transport: null(),
+            in_events: null(),
+            out_events: null(),
+        };
+        assert_eq!(process(p, &data), CLAP_PROCESS_CONTINUE as i32);
+        assert_eq!(samples, [0.5; 4]);
+        // SAFETY: the test is the audio owner between consecutive calls.
+        unsafe {
+            (*instance(p).audio.get()).panic_on_process = true;
+        }
+        assert_eq!(process(p, &data), CLAP_PROCESS_ERROR as i32);
+        assert_eq!(samples, [0.; 4]);
+        reset(p);
+        samples.fill(0.5);
+        assert_eq!(process(p, &data), CLAP_PROCESS_ERROR as i32);
+        assert_eq!(samples, [0.; 4]);
+        destroy(p);
+    }
+}
