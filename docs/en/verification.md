@@ -28,6 +28,8 @@ cascade(k) = 0.014 × A(F1,90) × A(F2,130) × A(2900,170) × A(4050,250) / k^1.
 - **Smoothing control.** At each 2 ms update with a fixed valid target, the remaining fraction of a step is `0.6^n` after `n` updates. Verify 12.96% after 4 and 7.776% after 5. Use this check only for the estimator. Keep the output test independent.
 - **Listening.** Randomize level-matched dry and processed recordings of consenting speakers. Include low and high voices, fast vowels, breath, sibilants, sudden starts, room noise and natural pitch glides. Check listener recognition of changed tone, intelligibility, pitch drift, flutter, clicks and harsh consonants. Keep the phrase and setting for each reproducible defect. A repeatable pitch jump, missing syllable or audible processing glitch fails the listening check. Synthetic scores alone cannot pass it.
 
+The [filter tests](../../src/signal_tests.rs) measure the implemented kernel and impulse responses at all four rates. They also check every decimation phase, the smoothing curve for a fixed observation and the pole radii while controls move. The [streaming test](../../tests/core.rs) perturbs the last sample of a block, the first sample of the next block and sample 31271. A delayed pair must move each first difference by exactly one frame.
+
 ## Streaming and monitoring criteria
 
 | Check | Method and target |

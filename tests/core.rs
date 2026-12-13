@@ -13,7 +13,7 @@ fn render(
     parts: &[usize],
     bypass: bool,
     neutral: bool,
-    change: bool,
+    change: Option<usize>,
 ) -> (Vec<f32>, Vec<f32>) {
     let mut e = Engine::new(cfg(rate, 2)).unwrap();
     let mut v = [2., -1., 1., -3., bypass as u8 as f64];
@@ -32,7 +32,7 @@ fn render(
             let t = (i + k) as f64 * std::f64::consts::TAU / (rate as f64);
             let a = (0.13 * (120. * t).sin() + 0.2 * (600. * t).sin() + 0.12 * (1800. * t).sin())
                 as f32
-                + if change && i + k == 31271 { 0.02 } else { 0. };
+                + if change == Some(i + k) { 0.02 } else { 0. };
             [a, 0.]
         };
         x.extend((0..n).map(|k| sample(k)[0]));
@@ -60,18 +60,26 @@ fn render(
 fn streaming() {
     for r in [44100, 48000, 88200, 96000] {
         for (b, neutral) in [(false, true), (true, false)] {
-            let (x, y) = render(r, &[64], b, neutral, false);
+            let (x, y) = render(r, &[64], b, neutral, None);
             assert_eq!(x, y)
         }
-        let (x, y) = render(r, &[64], false, false, false);
-        let other = render(r, &[0, 23, 512, 7, 1, 64, 128], false, false, false).1;
+        let (x, y) = render(r, &[64], false, false, None);
+        let other = render(r, &[0, 23, 512, 7, 1, 64, 128], false, false, None).1;
         assert_eq!(y, other);
         assert_ne!(x, y);
-        let c = render(r, &[128], false, false, true).1;
-        assert_eq!(
-            y.iter().zip(c).position(|(a, b)| (a - b).abs() > 1e-6),
-            Some(31271)
-        );
+        for sample in [31231, 31232, 31271] {
+            let changed = render(r, &[128], false, false, Some(sample)).1;
+            let first_change =
+                |a: &[f32], b: &[f32]| a.iter().zip(b).position(|(a, b)| (a - b).abs() > 1e-6);
+            assert_eq!(first_change(&y, &changed), Some(sample));
+            // Delay both streams so the common warm-up remains identical.
+            let delay = |x: &[f32]| {
+                std::iter::once(0.)
+                    .chain(x.iter().copied())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(first_change(&delay(&y), &delay(&changed)), Some(sample + 1));
+        }
     }
 }
 #[test]

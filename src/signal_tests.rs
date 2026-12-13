@@ -1,0 +1,168 @@
+use super::*;
+
+const RATES: [u32; 4] = [44100, 48000, 88200, 96000];
+
+// Evaluate the transform of the actual impulse, independently of Section::response.
+fn magnitude(samples: &[f64], rate: f64, hz: f64) -> f64 {
+    let (sin, cos) = (TAU * hz / rate).sin_cos();
+    let (mut re, mut im) = (0., 0.);
+    for &x in samples.iter().rev() {
+        (re, im) = (x + cos * re - sin * im, sin * re + cos * im);
+    }
+    re.hypot(im)
+}
+
+#[test]
+fn analysis_fir() {
+    for rate in RATES {
+        let t = Tracker::new(rate, 1).unwrap();
+        let divisor = if rate <= 48000 { 4 } else { 8 };
+        assert_eq!(t.divisor, divisor);
+        let h = &t.kernel[..=48 * divisor];
+        let rate = f64::from(rate);
+        let stop = rate / (2 * divisor) as f64;
+        for i in 0..=4096 {
+            let u = i as f64 / 4096.;
+            let pass_db = 20. * magnitude(h, rate, u * 3600.).log10();
+            let reject = magnitude(h, rate, stop + u * (rate / 2. - stop));
+            assert!(pass_db.abs() <= 0.05, "{rate} Hz bin {i}: {pass_db} dB");
+            assert!(reject <= 0.001, "{rate} Hz bin {i}: {reject}");
+        }
+        // The analysis branch emits the first difference of decimated samples.
+        for i in 0..divisor {
+            let mut t = Tracker::new(rate as u32, 1).unwrap();
+            let mut prev = 0.;
+            for n in 0..51 * divisor {
+                t.feed([f64::from(n == i), 0.]);
+                if (n + 1) % divisor == 0 {
+                    let expected = h.get(n - i).copied().unwrap_or(0.);
+                    let got = t.window[0][t.size - 1];
+                    assert!((got - (expected - prev)).abs() < 1e-13);
+                    prev = expected;
+                }
+            }
+        }
+    }
+}
+
+fn pole_radius(section: Section) -> f64 {
+    let [a, b] = section.a;
+    let d = a * a - 4. * b;
+    if d < 0. {
+        b.sqrt()
+    } else {
+        (a.abs() + d.sqrt()) / 2.
+    }
+}
+
+fn impulse(section: Section) -> Vec<f64> {
+    assert!(pole_radius(section) < 1.);
+    let mut history = History::default();
+    (0..8192)
+        .map(|i| history.run(section, f64::from(i == 0)))
+        .collect()
+}
+
+#[test]
+fn audio_response() {
+    assert!(
+        !Section {
+            a: [-1.5, 0.5],
+            ..UNITY
+        }
+        .stable()
+    );
+    assert!(
+        !Section {
+            a: [0., 1.01],
+            ..UNITY
+        }
+        .stable()
+    );
+    for rate in RATES.map(f64::from) {
+        for gain in [-6., -1., 0., 1., 6.] {
+            let h = impulse(Section::shelf(rate, gain));
+            for (hz, target) in [(0., 0.), (3000., gain / 2.), (rate / 2., gain)] {
+                let db = 20. * magnitude(&h, rate, hz).log10();
+                assert!(
+                    (db - target).abs() <= 0.01,
+                    "shelf {rate} {hz} {gain}: {db}"
+                );
+            }
+        }
+        for hz in (100..=3600).step_by(100).map(f64::from) {
+            for gain in [-9., -3., 0., 3., 9.] {
+                let h = impulse(Section::bell(rate, hz, gain));
+                let db = 20. * magnitude(&h, rate, hz).log10();
+                assert!((db - gain).abs() <= 0.01, "bell {rate} {hz} {gain}: {db}");
+            }
+        }
+        for (j, from) in [(0, 250.), (0, 950.), (1, 1000.), (1, 2500.)] {
+            for shift in [-3., 3.] {
+                let to = from * 2f64.powf(shift / 12.);
+                let section = Section::resonance(rate, j, from, to);
+                let h = impulse(section);
+                for hz in [0., from, to, 3600., rate / 2.] {
+                    let actual = 20. * magnitude(&h, rate, hz).log10();
+                    assert!((actual - section.response(rate, hz)).abs() < 0.01);
+                }
+                assert!(magnitude(&h, rate, from) < 1.);
+                assert!(magnitude(&h, rate, to) > 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn smoothing_with_a_fixed_observation() {
+    for rate in RATES {
+        let mut t = Tracker::new(rate, 1).unwrap();
+        t.energy.fill(1.);
+        for (i, x) in t.window[0].iter_mut().enumerate() {
+            let phase = TAU * i as f64 / t.rate;
+            *x = (420. * phase).sin() + (2200. * phase).sin();
+        }
+        let initial = t.center;
+        t.measure();
+        let target = t.center;
+        assert!(t.confidence.iter().all(|&c| c > 0.));
+        t.center = initial;
+        for remaining in [0.6, 0.36, 0.216, 0.1296, 0.07776] {
+            t.measure();
+            for ((x, start), end) in t.center.into_iter().zip(initial).zip(target) {
+                assert!((start - end).abs() > 100.);
+                assert!(((x - end) / (start - end) - remaining).abs() < 1e-10);
+            }
+        }
+    }
+}
+
+#[test]
+fn varying_filters() {
+    for rate in RATES {
+        let mut s = Signal::new(rate, 2).unwrap();
+        let mut moved = [false; 2];
+        let mut phase = 0.;
+        for i in 0..rate {
+            let sign = if (i * 20 / rate) % 2 == 0 { 1. } else { -1. };
+            let p = [3. * sign, -3. * sign, 6. * sign, 0., 0.];
+            let t = i as f64 / rate as f64;
+            phase += TAU * (20. + t * (rate as f64 / 2. - 20.)) / rate as f64;
+            let sample = if t < 0.5 {
+                (TAU * 600. * t).sin() * 0.5 + (TAU * 1800. * t).sin() * 0.5
+            } else {
+                phase.sin()
+            };
+            let y = s.frame([sample, 0.], p).unwrap();
+            assert!(y[0].is_finite());
+            assert_eq!(y[1], 0.);
+            for (flag, shift) in moved.iter_mut().zip(s.applied) {
+                *flag |= shift.abs() > 1.;
+            }
+            if i % 8 == 0 {
+                assert!(s.coeff.iter().all(|&section| pole_radius(section) < 1.));
+            }
+        }
+        assert_eq!(moved, [true, true]);
+    }
+}
