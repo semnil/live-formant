@@ -1,6 +1,6 @@
 # Live Formant project instructions
 
-Override of the language rule in the global rules' `rules-documents.md` — project instruction files are English only. Keep the English [basic design](README.md) and [Japanese edition](README.ja.md) paired. Pair `docs/en/` with `docs/ja/` by file name. Keep headings in the same order, link both ways at the top, and keep diagram topology, units and acceptance criteria aligned.
+Project language rules override general defaults. Write project instruction files in English only. Keep the English [basic design](README.md) and [Japanese edition](README.ja.md) paired. Pair `docs/en/` with `docs/ja/` by file name. Keep headings in the same order, link both ways at the top, and keep diagram topology, units and acceptance criteria aligned.
 
 ## Scope
 

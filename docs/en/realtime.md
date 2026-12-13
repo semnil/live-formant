@@ -23,6 +23,7 @@ Adapters convert their buffer descriptions to non-owning spans. Read both input 
 | Start or reset | Clear histories, counters, filters, fault and meter state. Seed the controls from the latest valid settings. |
 | Render | Consume a complete snapshot if present. Apply events by offset. Read input, update analysis and process the same frame. Keep all histories across calls. |
 | Stop | Clear transient state. Preserve requested controls. No delayed block is waiting to drain. |
+| Unsupported rate at preparation | Reject before activation. Remain stopped, retain requested controls and report the error to the host. No audio is due. If called anyway, return an error, zero only verified writable output spans and never copy input, even in bypass. |
 | Change rate or layout | Stop and prepare again before the next start. Reject unsupported changes before using the new buffers. |
 | Release | Wait for active calls to finish on the control side, then free storage. Never destroy from a callback. |
 

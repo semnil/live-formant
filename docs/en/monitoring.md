@@ -28,7 +28,7 @@ flowchart LR
 | --- | --- | --- |
 | Fixed delay | Host query and change of the first affected sample | Samples held before output |
 | Phase and ringing | Impulse and frequency sweep with fixed controls | Delay by frequency and decay after input stops |
-| Tracking time | Sudden switch between two vowel spectra | Time until the new filter response settles |
+| Tracking time | Sudden switch between two vowel spectra | Time until the output settles against the [reference signal](verification.md) |
 | Processing cost | Elapsed callback time for each block | Whether processing meets its deadline |
 | Monitor delay | Time difference between the input reference and the analog headphone output | What the speaker experiences through the electronic path |
 

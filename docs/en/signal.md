@@ -39,7 +39,7 @@ Apply confidence to each requested shift in semitones. A missing peak returns th
 
 ## Move each resonance
 
-Let `R` be the host rate, `f` a fitted center, `s` its effective shift and `g = f × 2^(s/12)` the destination in hertz. Set bandwidth `b` to 150 Hz for F1 and 190 Hz for F2. With `r = exp(−πb/R)`, define the second-order polynomial
+Let `R` be the host rate, `f` a fitted center, `s` its effective shift and `g = f × 2^(s/12)` the destination in hertz. Set bandwidth `B` to 150 Hz for F1 and 190 Hz for F2. With `r = exp(−πB/R)`, define the second-order polynomial
 
 ```text
 P(f,z) = 1 − 2r cos(2πf/R) z⁻¹ + r² z⁻²
@@ -60,13 +60,13 @@ At the source shoulder limit the correction to −9…0 dB. At the destination l
 
 ## Filter coefficients
 
-Use the following numerator `b` and denominator `a` arrays in increasing delay order. The bell frequency `f` is a probe position. The high shelf uses the brightness corner from the [registry](parameters.md). Recompute `w` and `c` for each section and use its own gain in decibels.
+Use the following numerator `b` and denominator `a` arrays in increasing delay order. Let `fc` be the section frequency in hertz. For a bell use the probe `q`. For the high shelf use the brightness corner from the [registry](parameters.md). Recompute `w` and `c` for each section and use its own gain in decibels.
 
 ```text
-A = 10^(gain/40)    w = 2πf/R    c = cos(w)
-q = sin(w) × 210 / (2f)
-bell.b  = [1+qA, −2c, 1−qA]
-bell.a  = [1+q/A, −2c, 1−q/A]
+A = 10^(gain/40)    w = 2πfc/R    c = cos(w)
+α = sin(w) × 210 / (2fc)
+bell.b  = [1+αA, −2c, 1−αA]
+bell.a  = [1+α/A, −2c, 1−α/A]
 p = A+1    n = A−1    t = sqrt(2A) sin(w)
 shelf.b = A × [p+nc+t, −2(n+pc), p+nc−t]
 shelf.a = [p−nc+t, 2(n−pc), p−nc−t]

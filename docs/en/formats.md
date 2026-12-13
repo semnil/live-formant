@@ -16,6 +16,18 @@ Rust owns the [engine and editor model](engine.md). The table allocates work by 
 
 All editors run on the host's main thread. Each maps the same [logical scene and input actions](editor.md) to its parent. Native units are physical pixels for Windows and points for macOS. Multiply by the negotiated Windows scale exactly once. On macOS apply backing scale only to rasterization.
 
+## Stream negotiation
+
+Check the host rate against the [stream contract](realtime.md) before converting to integer hertz. Reject fractional, non-finite and unsupported rates without rounding or resampling. A rejected capability probe leaves a working stream intact. After a failed start the host controls routing outside the plug-in. Retry with a supported configuration and fresh histories.
+
+| Format | Rejection point |
+| --- | --- |
+| VST3 | Return `kResultFalse` from `setupProcessing`. |
+| AUv2 | Reject the rate in `ValidFormat` for both the stream format and sample rate properties. Check both buses again at initialization. Return `kAudioUnitErr_FormatNotSupported` for unsupported or mismatched rates. |
+| CLAP | Return `false` from `activate`. Do not start processing. |
+
+Relay confirmed stops, sleep eligibility, failed starts and restarts to the [view](engine.md) when the controller can observe them. Deliver local audio-side changes through a preallocated nonblocking status slot. An isolated controller without a notification path uses unavailable data. Never infer a stop from the host transport position.
+
 ## VST3
 
 Produce a `.vst3` bundle. Expose a main audio effect bus in each direction. Support `kSample32` and negotiate the [stream layouts](realtime.md) before activation. Bind stable processor and controller class identities in the build metadata. Return zero from `getLatencySamples` and the decay limit in frames from `getTailSamples`.
@@ -42,7 +54,7 @@ Report zero seconds in `kAudioUnitProperty_Latency`. Advertise tail support and 
 
 Produce a `.clap` module on Windows and bundle on macOS. Export `clap_entry` and expose a stable plug-in identifier through the factory. Implement audio ports and configuration, parameters, state, latency, tail and embedded editor extensions. Offer the native `win32` or `cocoa` window interface.
 
-Use frame offsets on global parameter value events. Set the bypass attribute on the common switch. Do not advertise per-note control or modulation. Use `process` for timed events and `flush` for parameter exchange without a timeline. Return queued editor gestures to the host through the output event list. Handle short reads and writes on the state stream. Report latency and tail in frames. Return a sleep status only after the tail is empty and no events need delivery.
+Use frame offsets on global parameter value events. Set the bypass attribute on the common switch. Do not advertise per-note control or modulation. Use `process` for timed events and `flush` for parameter exchange without a timeline. Return queued editor gestures to the host through the output event list. Handle short reads and writes on the state stream. Report latency and tail in frames. Return `CLAP_PROCESS_SLEEP` only after the tail is empty and no events need delivery. Mark standby until processing resumes. The host may call again immediately.
 
 Embed with `create`, `set_parent`, `show`, `hide` and `destroy`. Reject floating views and report a fixed size. Apply `set_scale` on Windows. Read local display snapshots on the main thread. From that thread request a parameter flush for pending edits. Reserve space for gesture end before beginning a gesture. If host output refuses an event, retain the unaccepted suffix in order and request another exchange from the main thread. Keep the last unsent value per active gesture when capacity is tight. Reject a new gesture visibly if its boundaries cannot be reserved. Do not discard the final value or duplicate accepted events.
 

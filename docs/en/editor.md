@@ -28,7 +28,7 @@ The reference mirrors the parameter registry for standalone use. The pictured st
 
 Use the operating system's language when creating the editor. Select Japanese for `ja` and its variants, English otherwise. The host's identifiers and saved values never depend on the language. Set text in Avenir Next or Segoe UI with Hiragino Sans or Meiryo for Japanese, using a system sans-serif fallback. Use tabular figures in Menlo or Consolas. The product name is 25 logical units, resonance values 27, dial values 19, primary labels 15 and supporting text 11–14. Keep the sign, decimal point and unit together.
 
-Use ink `#172527` on the light surface and `#edf0e8` for primary text on the dark surface. Resonance accents are `#ffba76` and `#75dfcf`. Reserve `#ff9d88` for faults on ink and white on `#802913` for overload. Position, numbers and words carry the same meaning as color. Draw focus inside the active rectangle with a contrasting ring. Keep native hit testing and accessibility bounds in the same logical coordinate system. Apply [host scaling](formats.md) once. If a resize is refused, keep the accepted frame and offer native scrolling for any hidden area, including automatic reveal on focus. Do not shrink the hit targets.
+Use ink `#172527` on the light surface and `#edf0e8` for primary text on the dark surface. Resonance accents are `#ffba76` and `#75dfcf`. Reserve `#ff9d88` for faults on ink and white on `#802913` for overload. Position, numbers and words carry the same meaning as color. Draw the focus ring inside the active rectangle. Use white on the resonance panel and on the engaged bypass switch, `#004f50` on light surfaces including disengaged bypass. Keep native hit testing and accessibility bounds in the same logical coordinate system. Apply [host scaling](formats.md) once. If a resize is refused, keep the accepted frame and offer native scrolling for any hidden area, including automatic reveal on focus. Do not shrink the hit targets.
 
 ## Editing a value
 
@@ -46,19 +46,21 @@ Create and detach on the main thread. Acquire only the display subscription and 
 
 ## Display and faults
 
-Publish [display records](engine.md) without waiting. On the view thread sample only read-only telemetry at up to 30 Hz, or 10 Hz with reduced motion. Merge peaks by maximum and transient warnings by logical OR until delivery. Keep the latest level of sustained flags. Do not use this clock to rewrite interactive controls. Use the last active stream rate and block size, independent of editor refresh. If no new record arrives for 500 ms, invalidate numeric telemetry. Wait for the next fresh record to resume. Retain a latched mute until a confirmed reset or restart.
+Publish [display records](engine.md) without waiting. On the view thread sample only read-only telemetry at up to 30 Hz, or 10 Hz with reduced motion. Merge peaks by maximum and transient warnings by logical OR until delivery. Keep the latest level of sustained flags. Do not use this clock to rewrite interactive controls. Use the last active stream rate and block size, independent of editor refresh. Only a new nonempty block refreshes the 500 ms deadline. On expiry, a confirmed stop, a sleep indication or a failed start, clear the applied markers and numeric telemetry immediately. Show dashes and expose the missing peak as “No data” to assistive technology. Keep controls editable. Retain a latched mute until a confirmed reset or restart.
 
 | Condition in descending priority | Visible response and exit |
 | --- | --- |
 | Internal fault | Show mute and host restart guidance. No applied markers. Mute wins even with bypass requested. The editor cannot clear a processing fault. |
+| Unsupported rate | Show “Unsupported sample rate” when [setup](formats.md) reports that failure. Clear on successful setup. A host may decline to open a view. |
 | Invalid input | Show the input warning for 2 seconds after the latest repaired frame. Normal frames resume automatically. |
 | Rejected edit or state load | Show the most recent rejection for 2 seconds and keep accepted values. Repeat only on a new rejection. |
-| Missing or stale data | Show unavailable data and dashes for the shifts, peak and stream figures. Keep editing available. Do not infer silence. |
+| Confirmed stop or sleep indication | Show “Standby” without a warning. Leave on restart or renewed processing. Wait for a fresh record before showing numbers. |
+| Missing or stale data | Show “No display data” without a warning. An unexplained gap proves neither a fault, a stop nor silence. Resume on fresh data. |
 | Completed bypass | Show direct monitoring at the original level and hide applied markers. The output meter continues. |
 | Quiet or starting | Indicate quiet input or incomplete analysis. Hide the markers. Display any residual output until silence. |
 | Tracking | Show limited tracking if either requested shift is attenuated. With neither shift requested indicate tone/level only or neutral according to the other controls. Otherwise indicate tracking. |
 
-Overload has its own region independent of status priority. Display `20 log10(peak)` in decibels relative to full scale (dBFS) to one decimal for positive peaks. Zero gives explicit silence. The bar runs from −36 to 0 dBFS in 1 dB segments. Above the scale keep the number and hold the text warning for 2 seconds from the most recent overload. Do not clamp audio to the scale. Clear transient displays on stream reset. The preview freezes each chosen condition to allow inspection.
+Overload has its own region independent of status priority. Display `20 log10(peak)` in decibels relative to full scale (dBFS) to one decimal for positive peaks. Zero gives explicit silence. The bar runs from −36 to 0 dBFS in 1 dB segments. Center each segment in its interval. Place labels at the same interval boundaries from x = 510 to 720. Above the scale keep the number and hold the text warning for 2 seconds from the most recent overload. Do not clamp audio to the scale. Clear transient displays on stream reset. The preview freezes each chosen condition to allow inspection.
 
 ## Acceptance
 

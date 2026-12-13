@@ -52,16 +52,16 @@ const catalog = {
     title:"Editor preview · No audio",language:"Language",scenario:"Simulated signal",defaults:"Reset preview",
     help:"Drag a scale left or right and a dial up or down. Use the arrow keys for a step or hold Shift for fine adjustment. The triangle marks the applied shift. The meter uses simulated values.",
     names:["Formant 1","Formant 2","Brightness","Output gain","Bypass"],
-    cases:["Speech","Weak tracking","Silence","Output overload","Invalid input","Processing fault","No display data","Edit rejected","State rejected","Acquiring"],
-    status:["Tracking","Reduced shift","No input","Tracking","Input error · Check source","Muted · Restart processing in host","No display data","Edit rejected · Try again","Restore failed · Settings kept","Analyzing"],
+    cases:["Speech","Weak tracking","Silence","Output overload","Invalid input","Processing fault","No display data","Edit rejected","State rejected","Acquiring","Processing idle","Unsupported sample rate"],
+    status:["Tracking","Reduced shift","No input","Tracking","Input error · Check source","Muted · Restart processing in host","No display data","Edit rejected · Try again","Restore failed · Settings kept","Analyzing","Standby","Unsupported sample rate"],
     reset:"Reset",unit:"semitones",applied:"Applied",out:"Output peak",on:"On",off:"Off",dry:"Bypassed · Original level",over:"Overload",idle:"No data",silent:"Silent",held:"Muted",zero:"Neutral",tone:"Tone only",
   },
   ja:{
     title:"操作見本 · 音は出ません",language:"言語",scenario:"入力と状態の見本",defaults:"見本を初期化",
     help:"目盛りは左右、つまみは上下にドラッグします。矢印キーでも調整でき、Shift を押すと細かく動きます。三角の印は実際の移動量です。メーターには見本の値を使っています。",
     names:["第1フォルマント","第2フォルマント","明るさ","出力音量","バイパス"],
-    cases:["発話中","追従が弱い","無音","音量超過","入力異常","処理異常","表示データなし","編集の拒否","設定の復元失敗","分析開始時"],
-    status:["追従中","移動量を制限中","入力なし","追従中","入力異常 · 音源を確認","消音中 · ホストで処理を再開","表示データなし","編集できません · 再操作してください","復元失敗 · 元の設定を維持","分析中"],
+    cases:["発話中","追従が弱い","無音","音量超過","入力異常","処理異常","表示データなし","編集の拒否","設定の復元失敗","分析開始時","処理の休止","未対応のサンプルレート"],
+    status:["追従中","移動量を制限中","入力なし","追従中","入力異常 · 音源を確認","消音中 · ホストで処理を再開","表示データなし","編集できません · 再操作してください","復元失敗 · 元の設定を維持","分析中","待機中","未対応のサンプルレート"],
     reset:"初期値に戻す",unit:"半音",applied:"適用",out:"出力ピーク",on:"オン",off:"オフ",dry:"バイパス中 · 原音の音量",over:"音量超過",idle:"情報なし",silent:"無音",held:"消音",zero:"変更なし",tone:"音色・音量のみ",
   }
 };
@@ -112,7 +112,8 @@ function reset(x,y,j,dark){
   line(x-7,y-4,x,y-4,col,2)
 }
 function report(){
-  const muted=scenario===5, missing=scenario===6, quiet=scenario===2;
+  const muted=scenario===5, standby=scenario===10, unsupported=scenario===11;
+  const missing=scenario===6||standby||unsupported, quiet=scenario===2;
   const direct=values[4]===1;
   const shift=values[0]!==0||values[1]!==0;
   const limited=scenario===1&&shift;
@@ -120,13 +121,12 @@ function report(){
   const amounts=values.slice(0,2).map((v,i)=>inactive?null:v*(limited?(i===0?0.35:0):1));
   const peak=missing?null:(quiet||muted)?-Infinity:(scenario===3?3.8:-9.6)+(direct?0:values[3]);
   let message=words.status[scenario];
-  if(![4,5,7,8].includes(scenario)){
-    if(missing)message=words.status[6];
-    else if(direct)message=words.dry;
+  const alert=[4,5,7,8].includes(scenario)||unsupported;
+  if(!alert&&!missing){
+    if(direct)message=words.dry;
     else if(!quiet&&scenario!==9&&!shift)message=values[2]||values[3]?words.tone:words.zero;
   }
-  const alert=[4,5,7,8].includes(scenario);
-  const color=alert?warn:((limited||inactive)?upper:lower);
+  const color=alert?warn:missing?pale:(limited||inactive)?upper:lower;
   return {muted,missing,quiet,direct,amounts,peak,message,color,alert}
 }
 function heading(){
@@ -202,15 +202,17 @@ function drawMeter(info){
   const n=info.peak, over=n!==null&&n>=0;
   const label=n===null?words.idle:n===-Infinity?(info.muted?words.held:words.silent):digits(n,1)+" dBFS";
   text(words.out,505,324,15,ink,650);
-  text(label,724,325,14,ink,600,"right",typeof n==="number"&&Number.isFinite(n)?mono:sans);
+  text(n===null?"—":label,724,325,14,ink,600,"right",typeof n==="number"&&Number.isFinite(n)?mono:sans);
   rounded(505,345,220,29,5,ink);
-  for(let i=0;i<36;i++){
-    const lit=n!==null&&n> -36+i;
-    const tint=lit?(i<30?lower:i<35?upper:warn):"#425659";
-    rounded(510+i*5.86,351,4.55,17,1,tint)
+  const floor=-36, step=210/-floor, width=4.55;
+  const edge=db=>510+(db-floor)*step;
+  for(let db=floor;db<0;db++){
+    const lit=n!==null&&n>db;
+    const tint=lit?(db< -6?lower:db< -1?upper:warn):"#425659";
+    rounded(edge(db)+(step-width)/2,351,width,17,1,tint)
   }
-  for(const v of [-36,-24,-12,-6,0]){
-    const x=512+(v+36)*5.76;
+  for(const v of [floor,-24,-12,-6,0]){
+    const x=edge(v);
     text(digits(v,0),x,388,11,slate,560,"center",mono)
   }
   if(over){
@@ -243,7 +245,10 @@ function draw(){
   if(byId("status").textContent!==status)byId("status").textContent=status;
   for(const o of objects){
     const {id,j,x,y,w,h,el}=o;
-    if(id===focus)rounded(x+2,y+2,w-4,h-4,7,null,o.y<68||o.y>282?"#004f50":"#ffffff",2.5);
+    if(id===focus){
+      const dark=j===4?info.direct:j<2;
+      rounded(x+2,y+2,w-4,h-4,7,null,dark?"#ffffff":"#004f50",2.5)
+    }
     if(id.startsWith("reset")){el.title=words.names[j]+" · "+words.reset;el.setAttribute("aria-label",el.title)}
     else if(j===4){el.setAttribute("aria-pressed",String(!!values[j]));el.setAttribute("aria-label",words.names[4])}
     else{
