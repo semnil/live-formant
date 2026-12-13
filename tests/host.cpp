@@ -7,8 +7,6 @@
 #include <future>
 #include <pthread.h>
 #include <unistd.h>
-extern "C" void monitorRender(bool enable);
-extern "C" unsigned renderCalls();
 // Exercise the embedded model without opening a window or posting input events.
 @interface NSView (HostTest)
 - (NSTimer *)timer;
@@ -25,7 +23,10 @@ static bool statusIs(NSView *panel, NSString *en, NSString *ja) {
 #else
 #define NOMINMAX
 #include <windows.h>
+bool initializeWindowsProbe();
 #endif
+extern "C" void monitorRender(bool enable);
+extern "C" unsigned renderCalls();
 #include "../native/live_formant.h"
 #include "clap/clap.h"
 #include "pluginterfaces/gui/iplugview.h"
@@ -62,8 +63,8 @@ void expect(bool result, int line, const char *expr) {
   }
 }
 #define EXPECT(expr) expect(bool(expr), __LINE__, #expr)
-#ifdef __APPLE__
 void probeControl() {
+#ifdef __APPLE__
   // Keep the allocation visible to the optimizer. Check each counter class.
   void *(*volatile allocate)(size_t) = std::malloc;
   pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -76,23 +77,37 @@ void probeControl() {
   static_cast<void>(write(-1, "", 0));
   monitorRender(false);
   pthread_mutex_destroy(&lock);
+#else
+  // Run before loading the plugin or creating any host windows.
+  CHECK(initializeWindowsProbe());
+  SRWLOCK lock = SRWLOCK_INIT;
+  auto file =
+      CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
+                  nullptr, OPEN_EXISTING, 0, nullptr);
+  CHECK(file != INVALID_HANDLE_VALUE);
+  auto heap = GetProcessHeap();
+  DWORD written = 0;
+  monitorRender(true);
+  auto p = HeapAlloc(heap, 0, 64);
+  CHECK(p && HeapFree(heap, 0, p));
+  AcquireSRWLockExclusive(&lock);
+  ReleaseSRWLockExclusive(&lock);
+  Sleep(0);
+  CHECK(WriteFile(file, "x", 1, &written, nullptr));
+  monitorRender(false);
+  CHECK(CloseHandle(file));
+#endif
   CHECK(renderCalls() == 31);
 }
-#endif
 // Prove that the detector sees allocations from each loaded image.
 template <class Call> auto prepare(Call call) {
-#ifdef __APPLE__
   monitorRender(true);
   auto result = call();
   monitorRender(false);
   CHECK((renderCalls() & 1u) != 0);
   return result;
-#else
-  return call();
-#endif
 }
 template <class Call> auto measured(Call call) {
-#ifdef __APPLE__
   monitorRender(true);
   auto result = call();
   monitorRender(false);
@@ -101,9 +116,6 @@ template <class Call> auto measured(Call call) {
     std::fprintf(stderr, "Unexpected render calls (bit mask %u)\n", bits);
   CHECK(bits == 0);
   return result;
-#else
-  return call();
-#endif
 }
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -947,10 +959,8 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     [NSApplication sharedApplication];
 #endif
-    Module m(argv[2]);
-#ifdef __APPLE__
     probeControl();
-#endif
+    Module m(argv[2]);
     std::string format = argv[1];
     if (format == "clap")
       testClap(m);

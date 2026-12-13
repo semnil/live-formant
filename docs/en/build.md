@@ -39,7 +39,7 @@ cargo run --locked --release -j 2 --example verify
 
 The [synthetic test](../../examples/verify.rs) generates the two families in the [verification plan](verification.md). It checks pitch by two methods, compares harmonic amplitudes to the target and prints all 48 transitions. The [host](../../tests/host.cpp) loads each packaged image in a separate process. It uses generated input without opening an audio device. Set `LF_BENCH=1` for `ctest --test-dir build -C Release -V -R "^clap$"` to time 1,000 calls after 100 warm-up calls per combination of rate, channel count and block length. These timings measure callback cost. Measure the complete monitor path separately.
 
-On macOS the test host [monitors](../../tests/render_probe.cpp) calls during rendering in all three packaged formats. A positive control deliberately triggers allocation, release, locking, waiting and I/O. The test fails if any monitored call occurs during the measured render paths. Coverage is limited to the named functions on the calling thread.
+The test host monitors calls during rendering in each packaged format on [macOS](../../tests/render_probe.cpp) and [Windows](../../tests/windows_probe.cpp). On Windows only the test host links Microsoft Detours, pinned by revision and archive digest in [Tests.cmake](../../cmake/Tests.cmake). The probe runs inside that process and records only categories on the calling thread. It covers the functions named in each source file. Positive controls trigger allocation, release, locking, waiting and I/O, then check for allocations during plug-in preparation. A monitored call during a measured render fails the test.
 
 ## Scope of the measurements
 
