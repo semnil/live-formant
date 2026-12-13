@@ -1,0 +1,64 @@
+# Live Formant
+
+[日本語](README.ja.md)
+
+Live Formant is an audio effect for changing the tone of a speaking voice during a live broadcast. The speaker hears the processed microphone feed while talking. The fundamental frequency (F0) carries the pitch and intonation. The effect changes the relative strength of harmonics around vocal tract resonances, called formants.
+
+**Design specification.** This directory contains the design and acceptance criteria. It contains no installable plug-in or host compatibility results.
+
+## What the speaker controls
+
+- Move the lowest two formants independently. Each control shifts a resonance, leaving the cadence of the voice intact.
+- Adjust brightness and output level. Start with a neutral sound and compare with bypass, which passes the input through.
+- Use the full effect locally at no charge, without an account, a voice model or a reference recording. The effect does not disguise identity. Unvoiced or uncertain passages can sound like the input.
+
+## Signal path
+
+```mermaid
+flowchart LR
+    Mic["Host input"] --> Bank["Resonance filters"]
+    Mic --> Track["Past audio only"]
+    Track --> Target["Positions and strengths"]
+    Target --> Bank
+    Bank --> Tone["Brightness and level"]
+    Tone --> Out["Host output"]
+    Mic --> Direct["Bypass"]
+    Direct --> Out
+```
+
+The audio path consumes one frame and produces one frame. A frame holds the simultaneous samples of all channels. The analysis path estimates the current resonances from recent input. It never holds the audio until the analysis is ready. A new syllable can arrive before the estimates settle.
+
+The target is zero added samples of fixed delay. Filters can still change phase. The host and audio device determine the remaining monitoring delay. The host sends the processed signal to the headphones and the broadcast.
+
+## Delivery targets
+
+| Interface | Windows x64 | macOS on Apple silicon |
+| --- | --- | --- |
+| Virtual Studio Technology 3 (VST® 3) | Yes | Yes |
+| Audio Unit version 2 (AUv2) | — | Yes |
+| CLever Audio Plugin (CLAP) | Yes | Yes |
+
+Rust owns digital signal processing (DSP), controls, saved state and the editor model. CLAP uses a Rust entry point. VST3 and AUv2 use small C++ adapters for their development kits. The views embed into native windows. Editor changes and automation share the same parameter definitions. Closing the window leaves audio running.
+
+## Editor
+
+[Open the interactive design](docs/editor.html#en) to move the formants, adjust tone and level, compare bypass states and inspect simulated signal conditions. Open the local file in a browser. It uses no microphone and plays no audio. The controls outside the panel belong to the design preview.
+
+## Detailed design
+
+| Document | Question it answers |
+| --- | --- |
+| [Rust engine and interface](docs/en/engine.md) | Who owns each object, and which operations cross the language boundary? |
+| [Editor](docs/en/editor.md) | What appears on screen and what happens during a live edit or a fault? |
+| [Monitoring](docs/en/monitoring.md) | How does the speaker hear one processed feed and measure the total delay? |
+| [Signal processing](docs/en/signal.md) | How are formants shifted while preserving the source pitch? |
+| [Real-time processing](docs/en/realtime.md) | What happens at block boundaries, during silence and on faults? |
+| [Parameters and state](docs/en/parameters.md) | What do the controls mean and how does a session reopen? |
+| [Formats and builds](docs/en/formats.md) | Which parts are shared and what does each host load? |
+| [Verification](docs/en/verification.md) | Which tests establish pitch, sound quality, latency and compatibility? |
+
+## License
+
+The [MIT License](LICENSE) covers the design documents, the interactive editor preview and its screenshots. The referenced software development kits are distributed separately under their own licenses.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.
