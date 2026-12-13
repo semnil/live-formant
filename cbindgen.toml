@@ -1,0 +1,10 @@
+language = "C++"
+pragma_once = true
+cpp_compat = true
+style = "type"
+usize_is_size_t = true
+documentation = false
+[parse]
+parse_deps = false
+[export]
+item_types = ["structs","functions","typedefs"]

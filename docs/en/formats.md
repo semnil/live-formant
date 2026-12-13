@@ -22,7 +22,7 @@ Check the host rate against the [stream contract](realtime.md) before converting
 
 | Format | Rejection point |
 | --- | --- |
-| VST3 | Return `kResultFalse` from `setupProcessing`. |
+| VST3 | Return `kResultFalse` from `setupProcessing`. Invalidate the previous setup while stopped. A later `setActive(true)` can activate the component without creating an audio engine. Both `setProcessing(true)` and `process` fail until successful setup and activation. |
 | AUv2 | Reject the rate in `ValidFormat` for both the stream format and sample rate properties. Check both buses again at initialization. Return `kAudioUnitErr_FormatNotSupported` for unsupported or mismatched rates. |
 | CLAP | Return `false` from `activate`. Do not start processing. |
 
@@ -38,13 +38,17 @@ Supply an embedded `IPlugView` for the native editor. Bracket user gestures with
 
 Accept `kPlatformTypeHWND` or `kPlatformTypeNSView` on the respective systems. Report a fixed view size, implement `IPlugViewContentScaleSupport` on Windows and request a new frame size when scale changes. Commit an accepted host size on `onSize`. Release capture, the timer and child view on `removed`. Never pass a processor pointer to the controller.
 
-Use a host `IDataExchangeHandler` queue when offered. Open after connection and before activation, use non-waiting block acquisition in processing and close after deactivation. Send only the fixed [display record](engine.md). Deliver on the main thread. Retain accumulated peaks if a block is unavailable. A missing or stale feed gives the editor an explicit unavailable state. Parameters and gestures remain usable.
+Use a host `IDataExchangeHandler` queue when offered. Open after connection and before activation, use non-waiting block acquisition in processing and close after deactivation. Use the fixed [display record](engine.md) size. After `setProcessing(true)`, send an all-zero transport block before the next reading. Retry on the next nonempty call if the queue is full. Treat a zero sequence and frame count as a reset notification. Clear old warnings and readings. Forward the current stream state on every attachment. Deliver on the main thread. Retain accumulated peaks if a block is unavailable. A missing or stale feed gives the editor an explicit unavailable state. Parameters and gestures remain usable.
 
 ## AUv2
 
-Produce a `.component` bundle of type `aufx`. Register a stable manufacturer, subtype and factory. Use one input and one output element. Negotiate non-interleaved float audio. Honor the maximum frames per slice. Preserve upstream render errors. Keep pull, in-place, silence and reset behavior consistent with the shared engine.
+Produce a `.component` bundle of type `aufx`. Register a stable manufacturer, subtype and factory. Use one input and one output element. Negotiate separate float planes. Accept either interleaving flag for mono. Honor the maximum frames per slice. Keep pull, in-place, silence and reset behavior consistent with the shared engine.
+
+If `RenderBus` fails, return the original error, including any error from the upstream unit. Zero the verified writable spans of the original output buffers and set `kAudioUnitRenderAction_OutputIsSilence`. A failed render must leave the host free to retry at the same timestamp.
 
 Expose global controls in physical units. Feed immediate and scheduled parameter events into one timeline. Carry ramp progress through render slices. Route `kAudioUnitProperty_BypassEffect` to the common bypass transition and prevent a second abrupt bypass in the wrapper. Place the common payload in the class-info property list, preserving component identification. Expose the editor through the Cocoa view factory.
+
+Route `kAudioUnitResetSelect` to an atomic request. Only the render thread resets the SDK timestamp and engine in `RenderBus`. Validate an entire scheduled batch before writing it. Use `AUParameterListenerNotify` for host bypass changes. A state restore ends a drag only on success. Reset and initialization leave gestures intact.
 
 Keep `kAudioUnitProperty_CocoaUI` and `AudioUnitCocoaViewInfo` on the global scope. Bind an editor to the supplied audio unit, without assuming it shares the processor address space. Use host parameter notifications and edit gestures. Read one vendor display property on the view thread only. A refused property yields unavailable telemetry. Detach listeners before releasing the view. Keep the audio unit alive independently. Make one bypass owner by handling the property in the adapter and routing even bypassed buffers through the shared engine.
 
@@ -53,6 +57,8 @@ Report zero seconds in `kAudioUnitProperty_Latency`. Advertise tail support and 
 ## CLAP
 
 Produce a `.clap` module on Windows and bundle on macOS. Export `clap_entry` and expose a stable plug-in identifier through the factory. Implement audio ports and configuration, parameters, state, latency, tail and embedded editor extensions. Offer the native `win32` or `cocoa` window interface.
+
+Validate the complete host list before sending queued edits from `process` or `flush`. Apply editor values at frame zero, then host events at their offsets. After a successful restore discard older unsent edits while completing gestures the host saw begin. Signal a successful reset even when the stream stays active.
 
 Use frame offsets on global parameter value events. Set the bypass attribute on the common switch. Do not advertise per-note control or modulation. Use `process` for timed events and `flush` for parameter exchange without a timeline. Return queued editor gestures to the host through the output event list. Handle short reads and writes on the state stream. Report latency and tail in frames. Return `CLAP_PROCESS_SLEEP` only after the tail is empty and no events need delivery. Mark standby until processing resumes. The host may call again immediately.
 

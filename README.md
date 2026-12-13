@@ -4,7 +4,7 @@
 
 Live Formant is an audio effect for changing the tone of a speaking voice during a live broadcast. The speaker hears the processed microphone feed while talking. The fundamental frequency (F0) carries the pitch and intonation. The effect changes the relative strength of harmonics around vocal tract resonances, called formants.
 
-**Design specification.** This directory contains the design and acceptance criteria. It contains no installable plug-in or host compatibility results.
+**Working prototype.** [Build, load and test Live Formant](docs/en/build.md). The default sound is neutral. Choose a supported rate and move one of the two formant controls to hear the effect.
 
 ## What the speaker controls
 
@@ -40,6 +40,8 @@ The target is zero added samples of fixed delay. Filters can still change phase.
 
 Rust owns digital signal processing (DSP), controls, saved state and the editor model. CLAP uses a Rust entry point. VST3 and AUv2 use small C++ adapters for their development kits. The views embed into native windows. Editor changes and automation share the same parameter definitions. Closing the window leaves audio running.
 
+Use 44.1, 48, 88.2 or 96 kHz. After a rejected setup, choose a supported rate and restart processing. Your settings are retained. If AUv2 rendering fails, the plug-in silences valid output buffers even in bypass. Check routing before going live. The host decides what listeners hear if it disconnects the effect.
+
 ## Editor
 
 [Open the interactive design](docs/editor.html#en) to move the formants, adjust tone and level, compare bypass states and inspect simulated signal conditions. Open the local file in a browser. It uses no microphone and plays no audio. The controls outside the panel belong to the design preview.
@@ -59,6 +61,6 @@ Rust owns digital signal processing (DSP), controls, saved state and the editor 
 
 ## License
 
-The [MIT License](LICENSE) covers the design documents, the interactive editor preview and its screenshots. The referenced software development kits are distributed separately under their own licenses.
+The [MIT License](LICENSE) covers the original source, design documents, editor preview and screenshots. External kits and dependencies retain their own licenses. The build copies the kit notices to `build/plugins/Licenses`.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

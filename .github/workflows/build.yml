@@ -1,0 +1,41 @@
+name: Build and test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust components
+        timeout-minutes: 5
+        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy
+      - name: Fetch locked crates
+        timeout-minutes: 4
+        run: cargo fetch --locked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check shared and platform code
+        run: cargo clippy --locked --offline --all-targets --features clap,native -j 2 -- -D warnings
+      - name: Test engine, controls and state
+        run: cargo test --locked --offline --release -j 2 -- --test-threads=2
+      - name: Measure synthetic inputs
+        run: cargo run --release --locked --offline -j 2 --example verify
+      - name: Configure and fetch SDKs
+        timeout-minutes: 6
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build packaged effects and local test host
+        timeout-minutes: 18
+        run: cmake --build build --config Release --parallel 2
+      - name: Load packaged effects
+        run: ctest --test-dir build -C Release --output-on-failure -j 1
