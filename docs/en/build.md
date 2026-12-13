@@ -39,6 +39,8 @@ cargo run --locked --release -j 2 --example verify
 
 The [synthetic test](../../examples/verify.rs) generates the two families in the [verification plan](verification.md). It checks pitch by two methods, compares harmonic amplitudes to the target and prints all 48 transitions. The [host](../../tests/host.cpp) loads each packaged image in a separate process. It uses generated input without opening an audio device. Set `LF_BENCH=1` for `ctest --test-dir build -C Release -V -R "^clap$"` to time 1,000 calls after 100 warm-up calls per combination of rate, channel count and block length. These timings measure callback cost. Measure the complete monitor path separately.
 
+On macOS the test host [monitors](../../tests/render_probe.cpp) calls during rendering in all three packaged formats. A positive control deliberately triggers allocation, release, locking, waiting and I/O. The test fails if any monitored call occurs during the measured render paths. Coverage is limited to the named functions on the calling thread.
+
 ## Scope of the measurements
 
 A local Apple silicon build on macOS 27.2.1 passed the test host's audio, state, latency-reporting and editor checks for all three formats. The Steinberg validator passed 47 tests. The CLAP validator passed 33 tests, skipped 10 and failed `process-varying-sample-rates` at 8 kHz. [Stream negotiation](formats.md) rejects rates outside the four listed above. No result here establishes Windows host compatibility, Apple validation with `auval`, a live streaming session or subjective sound quality.

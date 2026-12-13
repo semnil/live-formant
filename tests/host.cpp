@@ -4,13 +4,30 @@
 #import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
 #include <dlfcn.h>
+#include <future>
+#include <pthread.h>
+#include <unistd.h>
+extern "C" void monitorRender(bool enable);
+extern "C" unsigned renderCalls();
+// Exercise the embedded model without opening a window or posting input events.
+@interface NSView (HostTest)
+- (void)tick;
+- (void)emit:(uint32_t)action event:(NSEvent *)event value:(double)value;
+@end
+static bool statusIs(NSView *panel, NSString *en, NSString *ja) {
+  [panel tick];
+  NSString *s = [panel.subviews[10] accessibilityLabel];
+  return [s isEqualToString:en] || [s isEqualToString:ja];
+}
 #else
 #define NOMINMAX
 #include <windows.h>
 #endif
+#include "../native/live_formant.h"
 #include "clap/clap.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/ivstdataexchange.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -34,6 +51,57 @@
     }                                                                          \
   } while (0)
 namespace {
+int failures = 0;
+void expect(bool result, int line, const char *expr) {
+  if (!result) {
+    ++failures;
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+  }
+}
+#define EXPECT(expr) expect(bool(expr), __LINE__, #expr)
+#ifdef __APPLE__
+void probeControl() {
+  // Keep the allocation visible to the optimizer. Check each counter class.
+  void *(*volatile allocate)(size_t) = std::malloc;
+  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  monitorRender(true);
+  auto p = allocate(64);
+  std::free(p);
+  pthread_mutex_lock(&lock);
+  pthread_mutex_unlock(&lock);
+  usleep(1);
+  static_cast<void>(write(-1, "", 0));
+  monitorRender(false);
+  pthread_mutex_destroy(&lock);
+  CHECK(renderCalls() == 31);
+}
+#endif
+// Prove that the detector sees allocations from each loaded image.
+template <class Call> auto prepare(Call call) {
+#ifdef __APPLE__
+  monitorRender(true);
+  auto result = call();
+  monitorRender(false);
+  CHECK((renderCalls() & 1u) != 0);
+  return result;
+#else
+  return call();
+#endif
+}
+template <class Call> auto measured(Call call) {
+#ifdef __APPLE__
+  monitorRender(true);
+  auto result = call();
+  monitorRender(false);
+  auto bits = renderCalls();
+  if (bits)
+    std::fprintf(stderr, "Unexpected render calls (bit mask %u)\n", bits);
+  CHECK(bits == 0);
+  return result;
+#else
+  return call();
+#endif
+}
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 constexpr int frames = 64;
@@ -231,7 +299,8 @@ void testClap(Module &m) {
         state && gui && latency);
   for (double rate : unsupported)
     CHECK(!p->activate(p, rate, 1, frames));
-  CHECK(p->activate(p, 48000, 1, frames) && latency->get(p) == 0);
+  CHECK(prepare([&] { return p->activate(p, 48000, 1, frames); }) &&
+        latency->get(p) == 0);
   clap_event_param_value_t event{
       {sizeof(event), 0, 0, CLAP_EVENT_PARAM_VALUE, 0},
       103,
@@ -286,7 +355,8 @@ void testClap(Module &m) {
   block.steady_time = -1;
   for (int i = 0; i < 16; i++) {
     buf.source(i);
-    CHECK(p->process(p, &block) == CLAP_PROCESS_CONTINUE);
+    CHECK(measured([&] { return p->process(p, &block); }) ==
+          CLAP_PROCESS_CONTINUE);
     buf.check(pow(10., -6. / 20));
   }
   event.param_id = 100;
@@ -294,7 +364,8 @@ void testClap(Module &m) {
   block.in_events = &events;
   for (int i = 16; i < 80; ++i) {
     buf.source(i);
-    CHECK(p->process(p, &block) == CLAP_PROCESS_CONTINUE);
+    CHECK(measured([&] { return p->process(p, &block); }) ==
+          CLAP_PROCESS_CONTINUE);
     block.in_events = nullptr;
   }
   buf.checkTone();
@@ -304,7 +375,8 @@ void testClap(Module &m) {
   block.in_events = &events;
   for (int i = 16; i < 24; i++) {
     buf.source(i);
-    CHECK(p->process(p, &block) == CLAP_PROCESS_CONTINUE);
+    CHECK(measured([&] { return p->process(p, &block); }) ==
+          CLAP_PROCESS_CONTINUE);
     block.in_events = nullptr;
   }
   buf.check(1.);
@@ -322,13 +394,106 @@ void testClap(Module &m) {
 #ifdef __APPLE__
     NSScrollView *scroll = (NSScrollView *)m.parent.subviews[0];
     NSView *panel = scroll.documentView;
+    if (i == 0) {
+      buf.source(1);
+      buf.x[1] = std::numeric_limits<float>::quiet_NaN();
+      CHECK(measured([&] { return p->process(p, &block); }) ==
+            CLAP_PROCESS_CONTINUE);
+      CHECK(statusIs(panel, @"Input error · Check source",
+                     @"入力異常 · 音源を確認"));
+      p->reset(p);
+      EXPECT(statusIs(panel, @"No display data", @"表示データなし"));
+      p->stop_processing(p);
+      CHECK(statusIs(panel, @"Standby", @"待機中"));
+      CHECK(p->start_processing(p));
+      p->stop_processing(p);
+      EXPECT(statusIs(panel, @"Standby", @"待機中"));
+      CHECK(p->start_processing(p));
+    }
     CHECK([panel.subviews[5] accessibilityPerformIncrement]);
-    params->flush(p, nullptr, &sink);
-    CHECK(params->get_value(p, 102, &x) && std::abs(x - .1 * (i + 1)) < 1e-6);
+    unsigned sent = 0;
+    clap_output_events_t counter{&sent,
+                                 [](const clap_output_events_t *s, auto) {
+                                   ++*static_cast<unsigned *>(s->ctx);
+                                   return true;
+                                 }};
+    auto bad = event;
+    bad.header.size = sizeof(clap_event_header_t);
+    auto list = events;
+    list.ctx = &bad;
+    if (i == 0) {
+      block.in_events = &list;
+      block.out_events = &counter;
+      buf.y.fill(.5f);
+      EXPECT(p->process(p, &block) == CLAP_PROCESS_ERROR);
+      EXPECT(buf.y == Samples{} && sent == 0);
+      block.in_events = nullptr;
+      block.out_events = &sink;
+    } else {
+      params->flush(p, &list, &counter);
+      EXPECT(sent == 0);
+    }
+    params->flush(p, nullptr, &counter);
+    EXPECT(sent == 3);
+    EXPECT(params->get_value(p, 102, &x) && std::abs(x - .1 * (i + 1)) < 1e-6);
+    if (i == 1) {
+      CHECK(state->save(p, &stream));
+      CHECK([panel.subviews[5] accessibilityPerformIncrement]);
+      unsigned limit = 1;
+      clap_output_events_t full{
+          &limit, [](const clap_output_events_t *s, auto h) {
+            auto &n = *static_cast<unsigned *>(s->ctx);
+            if (!n)
+              return false;
+            CHECK(h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN);
+            --n;
+            return true;
+          }};
+      params->flush(p, nullptr, &full);
+      CHECK(!limit && state->load(p, &reader));
+      sent = 0;
+      clap_output_events_t endOnly{
+          &sent, [](const clap_output_events_t *s, auto h) {
+            EXPECT(h->type == CLAP_EVENT_PARAM_GESTURE_END);
+            ++*static_cast<unsigned *>(s->ctx);
+            return true;
+          }};
+      params->flush(p, nullptr, &endOnly);
+      EXPECT(sent == 1 && params->get_value(p, 102, &x) &&
+             std::abs(x - .2) < 1e-6);
+    }
 #endif
     CHECK(gui->hide(p));
     gui->destroy(p);
   }
+  out.data32 = &buf.in;
+  block.audio_inputs_count = 0;
+  buf.x.fill(.25f);
+  EXPECT(p->process(p, &block) == CLAP_PROCESS_ERROR && buf.x == Samples{});
+  block.audio_inputs_count = 1;
+  in.channel_count = 2;
+  buf.x.fill(.25f);
+  EXPECT(p->process(p, &block) == CLAP_PROCESS_ERROR && buf.x == Samples{});
+  in.channel_count = 1;
+  p->stop_processing(p);
+  buf.x.fill(.25f);
+  EXPECT(p->process(p, &block) == CLAP_PROCESS_ERROR && buf.x == Samples{});
+  p->deactivate(p);
+  CHECK(ports->select(p, 2) && p->activate(p, 48000, 1, frames) &&
+        p->start_processing(p));
+  buf.x.fill(.25f);
+  buf.y.fill(-.5f);
+  float *src[] = {buf.in, buf.out};
+  float *dst[] = {buf.out, buf.in};
+  in.data32 = src;
+  out.data32 = dst;
+  in.channel_count = out.channel_count = 2;
+  EXPECT(measured([&] { return p->process(p, &block); }) ==
+         CLAP_PROCESS_CONTINUE);
+  EXPECT(std::all_of(buf.x.begin(), buf.x.end(),
+                     [](float x) { return x == -.5f; }) &&
+         std::all_of(buf.y.begin(), buf.y.end(),
+                     [](float x) { return x == .25f; }));
   p->stop_processing(p);
   p->deactivate(p);
   if (std::getenv("LF_BENCH"))
@@ -366,6 +531,57 @@ public:
   uint32 PLUGIN_API addRef() override { return 1; }
   uint32 PLUGIN_API release() override { return 1; }
 };
+// Deliver exchange blocks on the test's main thread, in submission order.
+class ExchangeHost final : public HostApplication, public IDataExchangeHandler {
+  LFDisplay data{};
+  DataExchangeBlock block{&data, sizeof(data), 0};
+
+public:
+  IDataExchangeReceiver *receiver = nullptr;
+  bool full = false;
+  tresult PLUGIN_API queryInterface(const TUID id, void **out) override {
+    if (FUnknownPrivate::iidEqual(id, IDataExchangeHandler::iid)) {
+      *out = static_cast<IDataExchangeHandler *>(this);
+      addRef();
+      return kResultTrue;
+    }
+    return HostApplication::queryInterface(id, out);
+  }
+  uint32 PLUGIN_API addRef() override { return HostApplication::addRef(); }
+  uint32 PLUGIN_API release() override { return HostApplication::release(); }
+  tresult PLUGIN_API openQueue(IAudioProcessor *, uint32 size, uint32, uint32,
+                               DataExchangeUserContextID c,
+                               DataExchangeQueueID *id) override {
+    CHECK(receiver && size == sizeof(data));
+    TBool background = true;
+    receiver->queueOpened(c, size, background);
+    CHECK(!background);
+    *id = 1;
+    return kResultTrue;
+  }
+  tresult PLUGIN_API closeQueue(DataExchangeQueueID) override {
+    receiver->queueClosed(0);
+    return kResultTrue;
+  }
+  tresult PLUGIN_API lockBlock(DataExchangeQueueID,
+                               DataExchangeBlock *b) override {
+    if (full)
+      return kResultFalse;
+    *b = block;
+    return kResultTrue;
+  }
+  tresult PLUGIN_API freeBlock(DataExchangeQueueID, DataExchangeBlockID,
+                               TBool send) override {
+    if (send)
+      receiver->onDataExchangeBlocksReceived(0, 1, &block, false);
+    return kResultTrue;
+  }
+  void injectMute() {
+    data.flags = 16;
+    ++data.sequence;
+    receiver->onDataExchangeBlocksReceived(0, 1, &block, false);
+  }
+};
 void testVst(Module &m) {
 #ifdef __APPLE__
   auto bundle =
@@ -381,21 +597,24 @@ void testVst(Module &m) {
   CHECK(f && f->countClasses() == 2);
   PClassInfo info{};
   CHECK(f->getClassInfo(0, &info) == kResultOk);
-  HostApplication host;
+  ExchangeHost host;
+  auto context = static_cast<IHostApplication *>(&host);
   IComponent *component = nullptr;
   IEditController *ctrl = nullptr;
   IAudioProcessor *processor = nullptr;
   CHECK(f->createInstance(info.cid, IComponent::iid, (void **)&component) ==
             kResultOk &&
-        component->initialize(&host) == kResultOk);
+        component->initialize(context) == kResultOk);
   CHECK(component->queryInterface(IAudioProcessor::iid, (void **)&processor) ==
         kResultOk);
   TUID cid;
   CHECK(component->getControllerClassId(cid) == kResultOk);
   CHECK(f->createInstance(cid, IEditController::iid, (void **)&ctrl) ==
             kResultOk &&
-        ctrl->initialize(&host) == kResultOk);
+        ctrl->initialize(context) == kResultOk);
   CHECK(ctrl->getParameterCount() == 5);
+  CHECK(ctrl->queryInterface(IDataExchangeReceiver::iid,
+                             (void **)&host.receiver) == kResultOk);
   TestHandler handler;
   CHECK(ctrl->setComponentHandler(&handler) == kResultTrue);
   SpeakerArrangement mono = SpeakerArr::kMono;
@@ -407,7 +626,7 @@ void testVst(Module &m) {
     CHECK(processor->setupProcessing(bad) == kResultFalse);
   }
   CHECK(processor->setupProcessing(setup) == kResultOk);
-  CHECK(component->setActive(true) == kResultOk &&
+  CHECK(prepare([&] { return component->setActive(true); }) == kResultOk &&
         processor->setProcessing(true) == kResultOk);
   CHECK(processor->getLatencySamples() == 0);
   Buffers buf;
@@ -427,7 +646,7 @@ void testVst(Module &m) {
   block.inputParameterChanges = &changes;
   for (int i = 0; i < 24; i++) {
     buf.source(i);
-    CHECK(processor->process(block) == kResultOk);
+    CHECK(measured([&] { return processor->process(block); }) == kResultOk);
     block.inputParameterChanges = nullptr;
   }
   buf.check(pow(10., -6. / 20));
@@ -444,7 +663,7 @@ void testVst(Module &m) {
   block.inputParameterChanges = &tone;
   for (int i = 24; i < 88; i++) {
     buf.source(i);
-    CHECK(processor->process(block) == kResultOk);
+    CHECK(measured([&] { return processor->process(block); }) == kResultOk);
     block.inputParameterChanges = nullptr;
   }
   buf.checkTone();
@@ -458,12 +677,56 @@ void testVst(Module &m) {
     NSView *panel = scroll.documentView;
     CHECK([panel.subviews[5] accessibilityPerformIncrement]);
     CHECK(handler.phase == 3 * (i + 1));
+    if (i == 0) {
+      host.injectMute();
+      CHECK(statusIs(panel, @"Muted · Restart processing in host",
+                     @"消音中 · ホストで処理を再開"));
+      CHECK(processor->setProcessing(false) == kResultTrue &&
+            processor->setProcessing(true) == kResultTrue);
+      host.full = true;
+      CHECK(processor->process(block) == kResultTrue);
+      host.full = false;
+      CHECK(processor->process(block) == kResultTrue);
+      EXPECT(!statusIs(panel, @"Muted · Restart processing in host",
+                       @"消音中 · ホストで処理を再開"));
+      host.injectMute();
+      CHECK(statusIs(panel, @"Muted · Restart processing in host",
+                     @"消音中 · ホストで処理を再開"));
+      CHECK(processor->setProcessing(false) == kResultTrue &&
+            processor->setProcessing(true) == kResultTrue);
+      CHECK(processor->process(block) == kResultTrue);
+      CHECK(processor->setProcessing(false) == kResultTrue &&
+            component->setActive(false) == kResultTrue);
+      EXPECT(statusIs(panel, @"Standby", @"待機中"));
+    } else {
+      EXPECT(statusIs(panel, @"Standby", @"待機中"));
+    }
 #endif
     CHECK(view->removed() == kResultOk);
   }
   view->release();
   processor->setProcessing(false);
   component->setActive(false);
+  auto bad = setup;
+  bad.sampleRate = 192000.;
+  CHECK(processor->setupProcessing(bad) == kResultFalse);
+  CHECK(component->setActive(true) == kResultOk);
+  EXPECT(processor->setProcessing(true) == kResultFalse);
+  EXPECT(processor->getTailSamples() == 0);
+  buf.x.fill(.125f);
+  out.channelBuffers32 = &buf.in;
+  EXPECT(processor->process(block) == kResultFalse && buf.x == Samples{} &&
+         out.silenceFlags == 1);
+  component->setActive(false);
+  CHECK(processor->setupProcessing(setup) == kResultTrue &&
+        component->setActive(true) == kResultTrue);
+  CHECK(processor->setProcessing(true) == kResultTrue);
+  buf.source(0);
+  out.channelBuffers32 = &buf.out;
+  CHECK(processor->process(block) == kResultTrue);
+  CHECK(processor->setProcessing(false) == kResultTrue);
+  component->setActive(false);
+  host.receiver->release();
   ctrl->terminate();
   ctrl->release();
   processor->release();
@@ -507,12 +770,29 @@ void testAU(Module &m) {
     CHECK(set(2) == kAudioUnitErr_FormatNotSupported);
   }
   fmt.mSampleRate = 48000;
+  fmt.mFormatFlags &= ~kAudioFormatFlagIsNonInterleaved;
+  EXPECT(!set(1) && !set(2));
+  fmt.mFormatFlags |= kAudioFormatFlagIsNonInterleaved;
   CHECK(!set(1) && !set(2));
-  Buffers buf;
+  struct Pull : Buffers {
+    AudioUnit requestReset = nullptr;
+  } buf;
   AURenderCallbackStruct cb{
       [](void *c, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32,
          UInt32 frames, AudioBufferList *b) -> OSStatus {
-        auto &buf = *static_cast<Buffers *>(c);
+        auto &buf = *static_cast<Pull *>(c);
+        if (buf.requestReset) {
+          auto unit = buf.requestReset;
+          buf.requestReset = nullptr;
+          // The mock input holds this one render open while a second
+          // thread requests reset through the public AU selector.
+          auto reset = std::async(std::launch::async, [unit] {
+            return AudioUnitReset(unit, 0, 0);
+          });
+          CHECK(reset.wait_for(std::chrono::seconds(2)) ==
+                std::future_status::ready);
+          CHECK(reset.get() == noErr);
+        }
         if (!b->mBuffers[0].mData)
           b->mBuffers[0].mData = buf.in;
         else
@@ -523,7 +803,7 @@ void testAU(Module &m) {
   CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, 1, 0,
                               &cb, sizeof(cb)));
   CHECK(!AudioUnitSetParameter(au, 103, 0, 0, -6., 0) &&
-        !AudioUnitInitialize(au));
+        !prepare([&] { return AudioUnitInitialize(au); }));
   Float64 latency = 1;
   UInt32 size = sizeof(latency);
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_Latency, 0, 0, &latency,
@@ -547,7 +827,11 @@ void testAU(Module &m) {
     AudioUnitRenderActionFlags flags = 0;
     time.mSampleTime = i * frames;
     AudioBufferList b{1, {{1, frames * 4, buf.out}}};
-    CHECK(!AudioUnitRender(au, &flags, &time, 0, frames, &b));
+    auto call = [&] {
+      return AudioUnitRender(au, &flags, &time, 0, frames, &b);
+    };
+    // The concurrency fixture allocates its own worker and waits in the mock.
+    CHECK(!(buf.requestReset ? call() : measured(call)));
     CHECK(b.mBuffers[0].mData == buf.out);
   };
   for (int i = 0; i < 16; i++)
@@ -575,6 +859,29 @@ void testAU(Module &m) {
   for (int i = 36; i < 100; i++)
     render(i);
   buf.checkTone();
+  AudioUnitParameterEvent batch[2] = {ev, ev};
+  batch[0].eventValues.ramp = {0, 1, -6.f, -18.f};
+  batch[1].eventValues.ramp.durationInFrames = 0;
+  CHECK(AudioUnitScheduleParameters(au, batch, 2) != noErr);
+  render(100);
+  float gain = 0;
+  EXPECT(!AudioUnitGetParameter(au, 103, 0, 0, &gain) && gain == -6.f);
+  CHECK(!AudioUnitScheduleParameters(au, batch, 1));
+  CHECK(!AudioUnitReset(au, 0, 0));
+  CHECK(!AudioUnitSetParameter(au, 103, 0, 0, -3, 8));
+  render(101);
+  EXPECT(!AudioUnitGetParameter(au, 103, 0, 0, &gain) && gain == -3.f);
+  // A reset arriving while the input is being pulled applies to the next
+  // block. It cannot erase the in-flight block's parameter timeline.
+  CHECK(!AudioUnitSetParameter(au, 103, 0, 0, -9, 7));
+  buf.requestReset = au;
+  render(102);
+  EXPECT(!buf.requestReset && !AudioUnitGetParameter(au, 103, 0, 0, &gain) &&
+         gain == -9.f);
+  // The same timestamp must pull fresh input after the deferred reset.
+  buf.y.fill(0.f);
+  render(102);
+  EXPECT(buf.y != Samples{});
   AudioUnitCocoaViewInfo info{};
   size = sizeof(info);
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_CocoaUI, 0, 0, &info,
@@ -595,8 +902,37 @@ void testAU(Module &m) {
       float actual = 0;
       CHECK(!AudioUnitGetParameter(au, 102, 0, 0, &actual));
       CHECK(std::abs(actual - .1 * (i + 1)) < 1e-6);
+      direct = 1 - i;
+      CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_BypassEffect, 0, 0,
+                                  &direct, sizeof(direct)));
+      // AU parameter listeners deliver asynchronously on the main run loop.
+      auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      while ([[panel.subviews[0] accessibilityValue] unsignedIntValue] !=
+                 direct &&
+             std::chrono::steady_clock::now() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .01, true);
+      EXPECT([[panel.subviews[0] accessibilityValue] unsignedIntValue] ==
+             direct);
+      // Send model actions directly, without synthesizing user input.
+      [panel.subviews[1] emit:1 event:nil value:456];
+      CHECK(!AudioUnitReset(au, 0, 0));
+      render(103 + i);
+      [panel tick];
+      [panel.subviews[1] emit:2 event:nil value:524];
+      [panel.subviews[1] emit:4 event:nil value:524];
+      EXPECT(!AudioUnitGetParameter(au, 100, 0, 0, &actual) && actual == 1.f);
     }
   CHECK(!AudioUnitUninitialize(au));
+  fmt.mSampleRate = 32000;
+  CHECK(set(2) == kAudioUnitErr_FormatNotSupported);
+  @autoreleasepool {
+    id<AUCocoaUIBase> provider = [[cls alloc] init];
+    NSView *view = [provider uiViewForAudioUnit:au withSize:NSZeroSize];
+    NSScrollView *scroll = (NSScrollView *)view.subviews[0];
+    EXPECT(statusIs(scroll.documentView, @"Unsupported sample rate",
+                    @"未対応のサンプルレート"));
+  }
   CHECK(!AudioComponentInstanceDispose(au));
 }
 #endif
@@ -608,6 +944,9 @@ int main(int argc, char **argv) {
     [NSApplication sharedApplication];
 #endif
     Module m(argv[2]);
+#ifdef __APPLE__
+    probeControl();
+#endif
     std::string format = argv[1];
     if (format == "clap")
       testClap(m);
@@ -619,6 +958,8 @@ int main(int argc, char **argv) {
 #endif
     else
       return 2;
+    if (failures)
+      return 1;
     std::printf(
         "%s: audio, state, delay report, editor detach/reattach passed\n",
         argv[1]);
