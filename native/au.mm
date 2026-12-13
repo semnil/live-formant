@@ -129,6 +129,33 @@ public:
   OSStatus RenderBus(AudioUnitRenderActionFlags &flags,
                      const AudioTimeStamp &time, UInt32 bus,
                      UInt32 frames) override {
+    // The SDK can replace the output list with the input during in-place
+    // rendering. On failure it skips the copy back to the original planes.
+    const auto prepared = GetOutput0().GetBufferListOrError();
+    if (!prepared) {
+      flags |= kAudioUnitRenderAction_OutputIsSilence;
+      return prepared.error();
+    }
+    const auto &out = *prepared;
+    std::array<void *, 2> destinations{};
+    for (size_t j = 0; j < destinations.size() && j < out.mNumberBuffers; ++j) {
+      const auto &plane = out.mBuffers[j];
+      if (frames <= plane.mDataByteSize / sizeof(float))
+        destinations[j] = plane.mData;
+    }
+    auto status = renderBlock(flags, time, bus, frames);
+    if (status != noErr) {
+      for (auto dest : destinations)
+        if (dest)
+          std::memset(dest, 0, size_t(frames) * sizeof(float));
+      flags |= kAudioUnitRenderAction_OutputIsSilence;
+    }
+    return status;
+  }
+
+private:
+  OSStatus renderBlock(AudioUnitRenderActionFlags &flags,
+                       const AudioTimeStamp &time, UInt32 bus, UInt32 frames) {
     Access access(busy);
     if (!access.acquired)
       return kAudioUnitErr_CannotDoInCurrentContext;
@@ -141,8 +168,14 @@ public:
       renderedReset = epoch;
       ++resets;
     }
-    return AUEffectBase::RenderBus(flags, time, bus, frames);
+    auto status = AUEffectBase::RenderBus(flags, time, bus, frames);
+    // A failed pull or processing call must not cache this timestamp.
+    if (status != noErr)
+      ResetRenderTime();
+    return status;
   }
+
+public:
   bool ShouldBypassEffect() override { return false; }
   bool SupportsTail() override { return true; }
   Float64 GetTailTime() override {
@@ -257,18 +290,9 @@ public:
                               const AudioBufferList &in, AudioBufferList &out,
                               UInt32 frames) override {
     auto channels = core.cfg.channels;
-    auto silence = [&](OSStatus error) {
-      for (UInt32 j = 0; j < out.mNumberBuffers; ++j) {
-        const auto &plane = out.mBuffers[j];
-        if (plane.mData && frames <= plane.mDataByteSize / sizeof(float))
-          std::memset(plane.mData, 0, size_t(frames) * sizeof(float));
-      }
-      flags |= kAudioUnitRenderAction_OutputIsSilence;
-      return error;
-    };
     if (in.mNumberBuffers != channels || out.mNumberBuffers != channels ||
         frames > core.cfg.max_frames)
-      return silence(formatError);
+      return formatError;
     LFBlock b{};
     b.frames = frames;
     auto all = (1u << channels) - 1;
@@ -278,7 +302,7 @@ public:
       if (frames > out.mBuffers[j].mDataByteSize / sizeof(float) ||
           (!b.silent_in &&
            frames > in.mBuffers[j].mDataByteSize / sizeof(float)))
-        return silence(kAudio_ParamError);
+        return kAudio_ParamError;
       b.input[j] = static_cast<float *>(in.mBuffers[j].mData);
       b.output[j] = static_cast<float *>(out.mBuffers[j].mData);
     }
@@ -292,7 +316,7 @@ public:
     }
     LFDisplay report{};
     if (!core.process(b, report))
-      return silence(kAudio_ParamError);
+      return kAudio_ParamError;
     lf::Values v;
     lf_audio_values(core.audio, v.data());
     consumed = before;

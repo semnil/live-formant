@@ -42,7 +42,9 @@ Use a host `IDataExchangeHandler` queue when offered. Open after connection and 
 
 ## AUv2
 
-Produce a `.component` bundle of type `aufx`. Register a stable manufacturer, subtype and factory. Use one input and one output element. Negotiate separate float planes. Accept either interleaving flag for mono. Honor the maximum frames per slice. Preserve upstream render errors. Keep pull, in-place, silence and reset behavior consistent with the shared engine.
+Produce a `.component` bundle of type `aufx`. Register a stable manufacturer, subtype and factory. Use one input and one output element. Negotiate separate float planes. Accept either interleaving flag for mono. Honor the maximum frames per slice. Keep pull, in-place, silence and reset behavior consistent with the shared engine.
+
+If `RenderBus` fails, return the original error, including any error from the upstream unit. Zero the verified writable spans of the original output buffers and set `kAudioUnitRenderAction_OutputIsSilence`. A failed render must leave the host free to retry at the same timestamp.
 
 Expose global controls in physical units. Feed immediate and scheduled parameter events into one timeline. Carry ramp progress through render slices. Route `kAudioUnitProperty_BypassEffect` to the common bypass transition and prevent a second abrupt bypass in the wrapper. Place the common payload in the class-info property list, preserving component identification. Expose the editor through the Cocoa view factory.
 
