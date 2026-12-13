@@ -208,68 +208,68 @@ struct Module {
 #endif
 };
 
-// Optional offline timings of the packaged CLAP entry, including event and
-// plane translation. No audio driver, sleeps or synthetic host scheduling.
-void benchmark(const clap_plugin_t *p,
-               const clap_plugin_audio_ports_config_t *ports,
-               const clap_plugin_params_t *params, clap_input_events_t &events,
-               clap_output_events_t &sink) {
-  using Clock = std::chrono::steady_clock;
-  auto event = static_cast<clap_event_param_value_t *>(events.ctx);
-  for (auto [id, value] : std::array<std::pair<unsigned, double>, 5>{
-           {{100, 3.}, {101, -3.}, {102, 4.}, {103, -3.}, {104, 0.}}}) {
-    event->param_id = id;
-    event->value = value;
-    event->header.time = 0;
-    params->flush(p, &events, &sink);
-  }
-  std::puts("rate,channels,frames,median_us,p99_us,max_us,budget_us,overruns");
-  for (unsigned rate : {44100u, 48000u, 88200u, 96000u})
-    for (unsigned ch : {1u, 2u})
-      for (unsigned n : {32u, 64u, 128u, 256u, 512u}) {
-        CHECK(ports->select(p, ch) && p->activate(p, rate, 1, n) &&
-              p->start_processing(p));
-        std::array<float, 512> a{}, b{}, x{}, y{};
-        float *input[] = {a.data(), b.data()};
-        float *output[] = {x.data(), y.data()};
-        clap_audio_buffer_t in{input, nullptr, ch, 0, 0},
-            out{output, nullptr, ch, 0, 0};
-        clap_process_t block{};
-        block.frames_count = n;
-        block.audio_inputs = &in;
-        block.audio_outputs = &out;
-        block.audio_inputs_count = block.audio_outputs_count = 1;
-        block.out_events = &sink;
-        block.steady_time = -1;
-        std::array<double, 1000> times;
-        unsigned late = 0;
-        const double budget = 1.e6 * n / rate;
-        for (unsigned call = 0; call < times.size() + 100; ++call) {
-          for (unsigned i = 0; i < n; ++i) {
-            double t = (call * n + i) * 6.283185307179586 / rate;
-            a[i] = float(.1 * sin(120 * t) + .19 * sin(600 * t) +
-                         .11 * sin(1800 * t));
-            b[i] = -a[i];
-          }
-          auto begin = Clock::now();
-          auto result = p->process(p, &block);
-          auto us =
-              std::chrono::duration<double, std::micro>(Clock::now() - begin)
-                  .count();
-          CHECK(result == CLAP_PROCESS_CONTINUE);
-          if (call >= 100) {
-            times[call - 100] = us;
-            late += us >= budget;
-          }
+// Offline callback timings. Setup, signal generation, output verification and
+// teardown stay outside the interval. Each format drives the same test signal.
+constexpr std::array<double, 5> settings{3., -3., 4., -3., 0.};
+struct Timing {
+  unsigned rate, channels, n;
+  std::array<float, 512> left{}, right{}, x{}, y{};
+  float *input[2]{left.data(), right.data()};
+  float *output[2]{x.data(), y.data()};
+
+  template <class Render> void measure(const char *format, Render render) {
+    using Clock = std::chrono::steady_clock;
+    std::array<double, 1000> times;
+    unsigned late = 0;
+    const double budget = 1.e6 * n / rate;
+    for (unsigned call = 0; call < times.size() + 100; ++call) {
+      for (unsigned i = 0; i < n; ++i) {
+        double t = (call * n + i) * 6.283185307179586 / rate;
+        left[i] =
+            float(.1 * sin(120 * t) + .19 * sin(600 * t) + .11 * sin(1800 * t));
+        right[i] = -left[i];
+        x[i] = y[i] = std::numeric_limits<float>::quiet_NaN();
+      }
+      auto begin = Clock::now();
+      auto ok = render();
+      auto us = std::chrono::duration<double, std::micro>(Clock::now() - begin)
+                    .count();
+      CHECK(ok);
+      for (unsigned c = 0; c < channels; ++c) {
+        bool audible = false, changed = false;
+        for (unsigned i = 0; i < n; ++i) {
+          const auto v = output[c][i];
+          CHECK(std::isfinite(v));
+          audible |= std::abs(v) > 1.e-6f;
+          changed |= std::abs(v - input[c][i]) > 1.e-6f;
         }
-        std::sort(times.begin(), times.end());
-        std::printf("%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u\n", rate, ch, n,
-                    (times[499] + times[500]) / 2, times[989], times.back(),
-                    budget, late);
-        p->stop_processing(p);
-        p->deactivate(p);
+        CHECK(audible && (call < 100 || changed));
+      }
+      if (call >= 100) {
+        times[call - 100] = us;
+        late += us >= budget;
+      }
+    }
+    std::sort(times.begin(), times.end());
+    std::printf("%s,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u\n", format, rate, channels,
+                n, (times[499] + times[500]) / 2, times[989], times.back(),
+                budget, late);
+  }
+};
+
+template <class Run> void benchmark(Run run) {
+  if (!std::getenv("LF_BENCH"))
+    return;
+  std::puts(
+      "format,rate,channels,frames,median_us,p99_us,max_us,budget_us,overruns");
+  for (unsigned rate : {44100u, 48000u, 88200u, 96000u})
+    for (unsigned channels : {1u, 2u})
+      for (unsigned n : {32u, 64u, 128u, 256u, 512u}) {
+        Timing timing{rate, channels, n};
+        run(timing);
       }
 }
+
 void testClap(Module &m) {
   auto entry = static_cast<const clap_plugin_entry_t *>(m.symbol("clap_entry"));
   CHECK(entry->init(m.path.c_str()));
@@ -499,8 +499,29 @@ void testClap(Module &m) {
                      [](float x) { return x == .25f; }));
   p->stop_processing(p);
   p->deactivate(p);
-  if (std::getenv("LF_BENCH"))
-    benchmark(p, ports, params, events, sink);
+  benchmark([&](Timing &b) {
+    for (unsigned j = 0; j < settings.size(); ++j) {
+      event.param_id = 100 + j;
+      event.value = settings[j];
+      event.header.time = 0;
+      params->flush(p, &events, &sink);
+    }
+    CHECK(ports->select(p, b.channels) && p->activate(p, b.rate, 1, b.n) &&
+          p->start_processing(p));
+    clap_audio_buffer_t src{b.input, nullptr, b.channels, 0, 0};
+    clap_audio_buffer_t dst{b.output, nullptr, b.channels, 0, 0};
+    clap_process_t data{};
+    data.frames_count = b.n;
+    data.audio_inputs = &src;
+    data.audio_outputs = &dst;
+    data.audio_inputs_count = data.audio_outputs_count = 1;
+    data.out_events = &sink;
+    data.steady_time = -1;
+    b.measure("clap",
+              [&] { return p->process(p, &data) == CLAP_PROCESS_CONTINUE; });
+    p->stop_processing(p);
+    p->deactivate(p);
+  });
   p->destroy(p);
   entry->deinit();
 }
@@ -729,6 +750,41 @@ void testVst(Module &m) {
   CHECK(processor->process(block) == kResultTrue);
   CHECK(processor->setProcessing(false) == kResultTrue);
   component->setActive(false);
+  benchmark([&](Timing &b) {
+    SpeakerArrangement layout =
+        b.channels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo;
+    ProcessSetup config{kRealtime, kSample32, int32(b.n), double(b.rate)};
+    CHECK(processor->setBusArrangements(&layout, 1, &layout, 1) == kResultOk);
+    CHECK(processor->setupProcessing(config) == kResultOk &&
+          component->setActive(true) == kResultOk &&
+          processor->setProcessing(true) == kResultOk);
+    AudioBusBuffers src, dst;
+    src.numChannels = dst.numChannels = int32(b.channels);
+    src.channelBuffers32 = b.input;
+    dst.channelBuffers32 = b.output;
+    ProcessData data;
+    data.numSamples = int32(b.n);
+    data.inputs = &src;
+    data.outputs = &dst;
+    data.numInputs = data.numOutputs = 1;
+    ParameterChanges initial;
+    for (unsigned j = 0; j < settings.size(); ++j) {
+      auto id = 100 + j;
+      int32 at = 0;
+      auto queue = initial.addParameterData(id, at);
+      CHECK(queue &&
+            queue->addPoint(0, ctrl->plainParamToNormalized(id, settings[j]),
+                            at) == kResultOk);
+    }
+    data.inputParameterChanges = &initial;
+    b.measure("vst3", [&] {
+      auto status = processor->process(data);
+      data.inputParameterChanges = nullptr;
+      return status == kResultOk;
+    });
+    CHECK(processor->setProcessing(false) == kResultOk &&
+          component->setActive(false) == kResultOk);
+  });
   host.receiver->release();
   ctrl->terminate();
   ctrl->release();
@@ -938,6 +994,52 @@ void testAU(Module &m) {
                     @"未対応のサンプルレート"));
   }
   CHECK(!AudioComponentInstanceDispose(au));
+  benchmark([&](Timing &b) {
+    AudioUnit unit = nullptr;
+    CHECK(!AudioComponentInstanceNew(component, &unit));
+    fmt.mSampleRate = b.rate;
+    fmt.mChannelsPerFrame = b.channels;
+    for (auto scope : {kAudioUnitScope_Input, kAudioUnitScope_Output})
+      CHECK(!AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, scope,
+                                  0, &fmt, sizeof(fmt)));
+    AURenderCallbackStruct pull{
+        [](void *context, AudioUnitRenderActionFlags *, const AudioTimeStamp *,
+           UInt32, UInt32 count, AudioBufferList *buffers) -> OSStatus {
+          auto &t = *static_cast<Timing *>(context);
+          if (count != t.n || buffers->mNumberBuffers != t.channels)
+            return kAudio_ParamError;
+          for (unsigned j = 0; j < t.channels; ++j) {
+            auto &channel = buffers->mBuffers[j];
+            if (!channel.mData)
+              channel.mData = t.input[j];
+            else if (channel.mDataByteSize < count * sizeof(float))
+              return kAudio_ParamError;
+            else
+              std::memcpy(channel.mData, t.input[j], count * sizeof(float));
+          }
+          return noErr;
+        },
+        &b};
+    CHECK(!AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,
+                                kAudioUnitScope_Input, 0, &pull, sizeof(pull)));
+    for (unsigned j = 0; j < settings.size(); ++j)
+      CHECK(!AudioUnitSetParameter(unit, 100 + j, 0, 0, float(settings[j]), 0));
+    CHECK(!AudioUnitInitialize(unit));
+    AudioTimeStamp stamp{};
+    stamp.mFlags = kAudioTimeStampSampleTimeValid;
+    struct {
+      AudioBufferList list;
+      AudioBuffer second;
+    } dest{{b.channels, {{1, b.n * 4, b.output[0]}}},
+           {1, b.n * 4, b.output[1]}};
+    b.measure("au", [&] {
+      AudioUnitRenderActionFlags flags = 0;
+      auto result = AudioUnitRender(unit, &flags, &stamp, 0, b.n, &dest.list);
+      stamp.mSampleTime += b.n;
+      return result == noErr;
+    });
+    CHECK(!AudioUnitUninitialize(unit) && !AudioComponentInstanceDispose(unit));
+  });
 }
 #endif
 } // namespace
