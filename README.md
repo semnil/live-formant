@@ -40,6 +40,8 @@ The target is zero added samples of fixed delay. Filters can still change phase.
 
 Rust owns digital signal processing (DSP), controls, saved state and the editor model. CLAP uses a Rust entry point. VST3 and AUv2 use small C++ adapters for their development kits. The views embed into native windows. Editor changes and automation share the same parameter definitions. Closing the window leaves audio running.
 
+Use 44.1, 48, 88.2 or 96 kHz. After a rejected setup, choose a supported rate and restart processing. Your settings are retained. Check routing before going live. The host decides what listeners hear if it disconnects the effect.
+
 ## Editor
 
 [Open the interactive design](docs/editor.html#en) to move the formants, adjust tone and level, compare bypass states and inspect simulated signal conditions. Open the local file in a browser. It uses no microphone and plays no audio. The controls outside the panel belong to the design preview.

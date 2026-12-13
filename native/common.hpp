@@ -113,14 +113,8 @@ public:
     return true;
   }
   bool process(LFBlock &b, LFDisplay &report) {
-    if (!audio || b.frames > cfg.max_frames || !events.consume(b) ||
-        lf_process(audio, &b, &report) < 0) {
-      for (auto out : b.output)
-        if (out && b.frames <= cfg.max_frames)
-          std::fill_n(out, b.frames, 0.f);
-      return false;
-    }
-    return true;
+    return audio && b.frames <= cfg.max_frames && events.consume(b) &&
+           lf_process_host(audio, &b, &report) >= 0;
   }
 };
 } // namespace lf

@@ -32,13 +32,33 @@ class LiveFormant final : public AUEffectBase {
   std::array<std::atomic<uint64_t>, 5> current{};
   std::array<uint64_t, 5> consumed{};
   std::atomic<UInt32> state{1}, generation{0}, resets{0}, rejected{0};
+  // Reset publishes only an epoch. The audio owner resets both the SDK
+  // timestamp and Rust engine at the start of the next render.
+  std::atomic<UInt32> requestedReset{0}, nextEdit{0};
+  UInt32 renderedReset = 0, eventReset = 0;
+  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  struct Access {
+    std::atomic_flag &flag;
+    bool acquired;
+    explicit Access(std::atomic_flag &f)
+        : flag(f), acquired(!f.test_and_set()) {}
+    ~Access() {
+      if (acquired)
+        flag.clear();
+    }
+  };
+  void syncEvents(UInt32 epoch) {
+    if (eventReset != epoch) {
+      core.events.clear();
+      eventReset = epoch;
+    }
+  }
   static_assert(std::atomic<uint64_t>::is_always_lock_free);
   static float value(uint64_t word) {
     return std::bit_cast<float>(uint32_t(word));
   }
   void request(int j, float x) {
-    auto old = current[j].load();
-    auto serial = (old >> 32) + 1;
+    uint64_t serial = ++nextEdit;
     current[j].store((serial << 32) | std::bit_cast<uint32_t>(x));
   }
   lf::Values settings() {
@@ -62,9 +82,13 @@ public:
   }
   bool ValidFormat(AudioUnitScope s, AudioUnitElement e,
                    const AudioStreamBasicDescription &fmt) override {
-    return lf::rateOK(fmt.mSampleRate) && fmt.mChannelsPerFrame >= 1 &&
-           fmt.mChannelsPerFrame <= 2 &&
-           (fmt.mFormatFlags & kAudioFormatFlagIsNonInterleaved) &&
+    if (!lf::rateOK(fmt.mSampleRate)) {
+      if (!IsInitialized())
+        state = 2;
+      return false;
+    }
+    // AUBase permits the equivalent interleaving flags for a single plane.
+    return fmt.mChannelsPerFrame >= 1 && fmt.mChannelsPerFrame <= 2 &&
            AUEffectBase::ValidFormat(s, e, fmt);
   }
   OSStatus Initialize() override {
@@ -88,9 +112,9 @@ public:
     }
     for (int j = 0; j < 5; j++)
       consumed[j] = current[j].load();
+    renderedReset = eventReset = requestedReset.load();
     state = 3;
     ++resets;
-    ++generation;
     return noErr;
   }
   void Cleanup() override {
@@ -98,15 +122,26 @@ public:
     core.close();
     AUEffectBase::Cleanup();
   }
-  OSStatus Reset(AudioUnitScope s, AudioUnitElement e) override {
-    if (core.audio) {
-      core.events.clear();
-      lf_reset(core.audio);
-      state = 3;
+  OSStatus Reset(AudioUnitScope, AudioUnitElement) override {
+    ++requestedReset;
+    return noErr;
+  }
+  OSStatus RenderBus(AudioUnitRenderActionFlags &flags,
+                     const AudioTimeStamp &time, UInt32 bus,
+                     UInt32 frames) override {
+    Access access(busy);
+    if (!access.acquired)
+      return kAudioUnitErr_CannotDoInCurrentContext;
+    const auto epoch = requestedReset.load();
+    if (renderedReset != epoch) {
+      syncEvents(epoch);
+      ResetRenderTime();
+      if (lf_reset(core.audio) != 0)
+        return kAudio_ParamError;
+      renderedReset = epoch;
       ++resets;
-      ++generation;
     }
-    return AUEffectBase::Reset(s, e);
+    return AUEffectBase::RenderBus(flags, time, bus, frames);
   }
   bool ShouldBypassEffect() override { return false; }
   bool SupportsTail() override { return true; }
@@ -152,10 +187,15 @@ public:
     if (!std::isfinite(v))
       return noErr;
     auto x = clampValue(id, v);
-    if (offset)
+    if (offset) {
+      Access access(busy);
+      if (!access.acquired)
+        return kAudioUnitErr_CannotDoInCurrentContext;
+      syncEvents(requestedReset.load());
       return core.audio && core.events.put({offset, id, 0, 0, x, x})
                  ? OSStatus(noErr)
                  : OSStatus(kAudio_ParamError);
+    }
     request(j, x);
     return noErr;
   }
@@ -165,6 +205,16 @@ public:
       return kAudioUnitErr_Uninitialized;
     if (count && !events)
       return kAudio_ParamError;
+    Access access(busy);
+    if (!access.acquired)
+      return kAudioUnitErr_CannotDoInCurrentContext;
+    syncEvents(requestedReset.load());
+    // Validate the entire batch before overwriting any scheduled point.
+    auto result = translate(events, count, false);
+    return result ? result : translate(events, count, true);
+  }
+  OSStatus translate(const AudioUnitParameterEvent *events, UInt32 count,
+                     bool commit) {
     for (unsigned i = 0; i < count; i++) {
       auto &event = events[i];
       auto id = event.parameter;
@@ -197,10 +247,9 @@ public:
         }
       } else
         return kAudio_ParamError;
-      if (!core.events.put(item)) {
-        core.events.clear();
+      if (item.offset >= core.cfg.max_frames ||
+          (commit && !core.events.put(item)))
         return kAudio_ParamError;
-      }
     }
     return noErr;
   }
@@ -208,18 +257,28 @@ public:
                               const AudioBufferList &in, AudioBufferList &out,
                               UInt32 frames) override {
     auto channels = core.cfg.channels;
+    auto silence = [&](OSStatus error) {
+      for (UInt32 j = 0; j < out.mNumberBuffers; ++j) {
+        const auto &plane = out.mBuffers[j];
+        if (plane.mData && frames <= plane.mDataByteSize / sizeof(float))
+          std::memset(plane.mData, 0, size_t(frames) * sizeof(float));
+      }
+      flags |= kAudioUnitRenderAction_OutputIsSilence;
+      return error;
+    };
     if (in.mNumberBuffers != channels || out.mNumberBuffers != channels ||
         frames > core.cfg.max_frames)
-      return formatError;
+      return silence(formatError);
     LFBlock b{};
     b.frames = frames;
     auto all = (1u << channels) - 1;
     if (flags & kAudioUnitRenderAction_OutputIsSilence)
       b.silent_in = all;
     for (unsigned j = 0; j < channels; j++) {
-      if (out.mBuffers[j].mDataByteSize < frames * 4 ||
-          (!b.silent_in && in.mBuffers[j].mDataByteSize < frames * 4))
-        return kAudio_ParamError;
+      if (frames > out.mBuffers[j].mDataByteSize / sizeof(float) ||
+          (!b.silent_in &&
+           frames > in.mBuffers[j].mDataByteSize / sizeof(float)))
+        return silence(kAudio_ParamError);
       b.input[j] = static_cast<float *>(in.mBuffers[j].mData);
       b.output[j] = static_cast<float *>(out.mBuffers[j].mData);
     }
@@ -233,7 +292,7 @@ public:
     }
     LFDisplay report{};
     if (!core.process(b, report))
-      return kAudio_ParamError;
+      return silence(kAudio_ParamError);
     lf::Values v;
     lf_audio_values(core.audio, v.data());
     consumed = before;
@@ -298,6 +357,9 @@ public:
       if (size != 4 || !data)
         return kAudioUnitErr_InvalidPropertyValue;
       request(4, *static_cast<const UInt32 *>(data) ? 1.f : 0.f);
+      AudioUnitParameter parameter{GetComponentInstance(), 104,
+                                   kAudioUnitScope_Global, 0};
+      AUParameterListenerNotify(nullptr, nullptr, &parameter);
       return noErr;
     }
     return AUEffectBase::SetProperty(id, s, e, data, size);
@@ -343,7 +405,25 @@ public:
     return noErr;
   }
 };
-AUSDK_COMPONENT_ENTRY(AUBaseFactory, LiveFormant)
+// AUBase::DoReset writes the render timestamp before the virtual Reset.
+// Route the selector directly to the atomic request, leaving timestamps to
+// RenderBus.
+struct UnitLookup {
+  static OSStatus reset(void *self, AudioUnitScope scope,
+                        AudioUnitElement element) {
+    auto *instance = static_cast<AudioComponentPlugInInstance *>(self);
+    // APFactory constructs LiveFormant in mInstanceStorage at Open.
+    return reinterpret_cast<LiveFormant *>(&instance->mInstanceStorage)
+        ->Reset(scope, element);
+  }
+  static AudioComponentMethod Lookup(SInt16 selector) {
+    if (selector == kAudioUnitResetSelect)
+      return reinterpret_cast<AudioComponentMethod>(reset);
+    return AUBaseLookup::Lookup(selector);
+  }
+};
+template <class Unit> using UnitFactory = APFactory<UnitLookup, Unit>;
+AUSDK_COMPONENT_ENTRY(UnitFactory, LiveFormant)
 @interface LFUnitContainer : NSView
 @property AudioUnit unit;
 @property void *child;
@@ -397,13 +477,20 @@ static void poll(void *c) {
   if (AudioUnitGetProperty(p.unit, displayProperty, 0, 0, &t, &bytes) ||
       bytes != sizeof(t))
     return;
-  if (p.resets != t.reset || p.stream != t.state) {
+  if (p.resets != t.reset) {
     p.resets = t.reset;
+    p.sequence = 0;
+    p.stream = 3;
+    lf_view_stream(p.child, 3);
+  }
+  if (p.stream != t.state) {
+    p.stream = t.state;
     p.sequence = 0;
     lf_view_stream(p.child, t.state);
   }
   if (!p.seen) {
     p.seen = YES;
+    p.generation = t.generation;
     p.rejected = t.rejected;
     if (!(t.data.flags & 16))
       p.sequence = t.data.sequence;
@@ -412,8 +499,7 @@ static void poll(void *c) {
     p.rejected = t.rejected;
     lf_view_rejected(p.child);
   }
-  if (p.generation != t.generation || p.stream != t.state) {
-    p.stream = t.state;
+  if (p.generation != t.generation) {
     p.generation = t.generation;
     lf_view_recall(p.child);
     syncParameters(c, nullptr, nullptr, 0);

@@ -36,6 +36,7 @@ use windows_numerics::Vector2;
 const TBM_GETPOS: u32 = WM_USER;
 type Poll = extern "C" fn(*mut c_void);
 struct Panel {
+    poisoned: Cell<bool>,
     hwnd: HWND,
     model: *mut c_void,
     context: *mut c_void,
@@ -336,6 +337,9 @@ unsafe extern "system" fn window(
 ) -> LRESULT {
     catch_unwind(AssertUnwindSafe(|| unsafe {
         let p = &*(data as *const Panel);
+        if p.poisoned.get() && msg != WM_NCDESTROY {
+            return DefSubclassProc(h, msg, w, l);
+        }
         let index = id as i32;
         let done = LRESULT(0);
         match msg {
@@ -481,7 +485,10 @@ unsafe extern "system" fn window(
         }
         DefSubclassProc(h, msg, w, l)
     }))
-    .unwrap_or(LRESULT(0))
+    .unwrap_or_else(|_| {
+        (*(data as *const Panel)).poisoned.set(true);
+        LRESULT(0)
+    })
 }
 unsafe fn mount(parent: HWND, s: f64, locale: u32, sink: *const LFSink) -> Result<*mut c_void> {
     let d2d = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -511,6 +518,7 @@ unsafe fn mount(parent: HWND, s: f64, locale: u32, sink: *const LFSink) -> Resul
         return Err(windows::core::Error::from_thread());
     }
     let p = Box::new(Panel {
+        poisoned: Cell::new(false),
         hwnd,
         model,
         context: (*sink).context,
@@ -582,6 +590,18 @@ unsafe fn mount(parent: HWND, s: f64, locale: u32, sink: *const LFSink) -> Resul
     }
     Ok(Box::into_raw(p).cast())
 }
+unsafe fn guard_view<T>(view: *mut c_void, failure: T, f: impl FnOnce() -> T) -> T {
+    let Some(p) = view.cast::<Panel>().as_ref() else {
+        return failure;
+    };
+    if !p.poisoned.get() {
+        if let Ok(v) = catch_unwind(AssertUnwindSafe(f)) {
+            return v;
+        }
+        p.poisoned.set(true);
+    }
+    failure
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn lf_locale() -> u32 {
     unsafe { u32::from(GetUserDefaultUILanguage() & 1023 == 17) }
@@ -594,51 +614,59 @@ pub unsafe extern "C" fn lf_view_create(
     sink: *const LFSink,
     out: *mut *mut c_void,
 ) -> i32 {
-    if parent.is_null() || sink.is_null() || out.is_null() || !(0.5..=8.).contains(&scale) {
-        return -1;
-    }
-    match mount(HWND(parent), scale, locale, sink) {
-        Ok(p) => {
-            out.write(p);
-            0
+    crate::boundary(-6, || {
+        if parent.is_null() || sink.is_null() || out.is_null() || !(0.5..=8.).contains(&scale) {
+            return -1;
         }
-        Err(_) => -5,
-    }
+        match mount(HWND(parent), scale, locale, sink) {
+            Ok(p) => {
+                out.write(p);
+                0
+            }
+            Err(_) => -5,
+        }
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_destroy(view: *mut c_void) -> i32 {
-    if view.is_null() {
-        return -1;
-    }
-    let panel = Box::from_raw(view.cast::<Panel>());
-    let _ = KillTimer(Some(panel.hwnd), 1);
-    panel.poll.set(None);
-    let _ = DestroyWindow(panel.hwnd);
-    lf_model_destroy(panel.model);
-    0
+    crate::boundary(-6, || {
+        if view.is_null() {
+            return -1;
+        }
+        let panel = Box::from_raw(view.cast::<Panel>());
+        let _ = KillTimer(Some(panel.hwnd), 1);
+        panel.poll.set(None);
+        let _ = DestroyWindow(panel.hwnd);
+        lf_model_destroy(panel.model);
+        0
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_resize(view: *mut c_void, w: u32, h: u32, scale: f64) -> i32 {
-    let Some(p) = view.cast::<Panel>().as_ref() else {
-        return -1;
-    };
-    if !(1..=32768).contains(&w) || !(1..=32768).contains(&h) || !(0.5..=8.).contains(&scale) {
-        return -1;
-    }
-    if MoveWindow(p.hwnd, 0, 0, w as i32, h as i32, false).is_err() {
-        return -1;
-    }
-    p.scale.set(scale);
-    p.layout([0, 0]);
-    0
+    guard_view(view, -6, || {
+        let Some(p) = view.cast::<Panel>().as_ref() else {
+            return -1;
+        };
+        if !(1..=32768).contains(&w) || !(1..=32768).contains(&h) || !(0.5..=8.).contains(&scale) {
+            return -1;
+        }
+        if MoveWindow(p.hwnd, 0, 0, w as i32, h as i32, false).is_err() {
+            return -1;
+        }
+        p.scale.set(scale);
+        p.layout([0, 0]);
+        0
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_visible(view: *mut c_void, visible: bool) -> i32 {
-    let Some(p) = view.cast::<Panel>().as_ref() else {
-        return -1;
-    };
-    let _ = ShowWindow(p.hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
-    0
+    guard_view(view, -6, || {
+        let Some(p) = view.cast::<Panel>().as_ref() else {
+            return -1;
+        };
+        let _ = ShowWindow(p.hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+        0
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_sync(
@@ -646,36 +674,46 @@ pub unsafe extern "C" fn lf_view_sync(
     v: *const f64,
     d: *const LFDisplay,
 ) -> i32 {
-    let Some(p) = view.cast::<Panel>().as_ref() else {
-        return -1;
-    };
-    lf_model_sync(p.model, v, d)
+    guard_view(view, -6, || {
+        let Some(p) = view.cast::<Panel>().as_ref() else {
+            return -1;
+        };
+        lf_model_sync(p.model, v, d)
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_stream(view: *mut c_void, state: u32) -> i32 {
-    let Some(p) = view.cast::<Panel>().as_ref() else {
-        return -1;
-    };
-    if state > 3 {
-        return -1;
-    }
-    lf_model_stream(p.model, state)
+    guard_view(view, -6, || {
+        let Some(p) = view.cast::<Panel>().as_ref() else {
+            return -1;
+        };
+        if state > 3 {
+            return -1;
+        }
+        lf_model_stream(p.model, state)
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_watch(view: *mut c_void, f: Poll) {
-    if let Some(p) = view.cast::<Panel>().as_ref() {
-        p.poll.set(Some(f))
-    }
+    guard_view(view, (), || {
+        if let Some(p) = view.cast::<Panel>().as_ref() {
+            p.poll.set(Some(f))
+        }
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_rejected(view: *mut c_void) {
-    if let Some(p) = view.cast::<Panel>().as_ref() {
-        lf_model_stream(p.model, 4);
-    }
+    guard_view(view, (), || {
+        if let Some(p) = view.cast::<Panel>().as_ref() {
+            lf_model_stream(p.model, 4);
+        }
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_view_recall(view: *mut c_void) {
-    if let Some(p) = view.cast::<Panel>().as_ref() {
-        p.action(4, -1, 0., 0.)
-    }
+    guard_view(view, (), || {
+        if let Some(p) = view.cast::<Panel>().as_ref() {
+            p.action(4, -1, 0., 0.)
+        }
+    })
 }

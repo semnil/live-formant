@@ -75,6 +75,7 @@ struct Shared {
 unsafe impl Sync for Shared {}
 struct Audio {
     engine: Engine,
+    scratch: Vec<f32>,
     active: bool,
     shared: Arc<Shared>,
     generation: u64,
@@ -226,8 +227,16 @@ pub unsafe extern "C" fn lf_create(
             ready: AtomicBool::new(false),
             display: UnsafeCell::new(LFDisplay::default()),
         });
+        let mut scratch = Vec::new();
+        if scratch
+            .try_reserve_exact(cfg.channels as usize * cfg.max_frames as usize)
+            .is_err()
+        {
+            return -5;
+        }
         let a = Box::new(Audio {
             engine,
+            scratch,
             active: false,
             shared: shared.clone(),
             generation: 0,
@@ -284,24 +293,60 @@ pub unsafe extern "C" fn lf_reset(audio: *mut c_void) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_destroy(audio: *mut c_void, control: *mut c_void) -> i32 {
-    let a = audio.cast::<Audio>();
-    let c = control.cast::<Control>();
-    if !valid(a) || !valid(c) || audio == control {
-        return -1;
-    }
-    // SAFETY: callers provide the pair from create and all callbacks have ended.
-    unsafe {
-        if !Arc::ptr_eq(&(*a).shared, &(*c).shared) {
+    crate::boundary(-6, || {
+        let a = audio.cast::<Audio>();
+        let c = control.cast::<Control>();
+        if !valid(a) || !valid(c) || audio == control {
             return -1;
         }
-        let shared = &(*a).shared;
-        if (*a).active && !shared.poisoned.load(Acquire) {
-            return -2;
+        // SAFETY: callers provide the pair from create and all callbacks have ended.
+        unsafe {
+            if !Arc::ptr_eq(&(*a).shared, &(*c).shared) {
+                return -1;
+            }
+            let shared = &(*a).shared;
+            if (*a).active && !shared.poisoned.load(Acquire) {
+                return -2;
+            }
+            drop(Box::from_raw(a));
+            drop(Box::from_raw(c));
         }
-        drop(Box::from_raw(a));
-        drop(Box::from_raw(c));
+        0
+    })
+}
+
+// Return the mask of input planes that must be copied before any output store.
+// Read-only inputs may alias each other. No slice is formed over host samples.
+pub(crate) fn plane_copies(b: &LFBlock, ch: usize) -> Option<u32> {
+    let n = b.frames as usize;
+    let mut copies = 0;
+    if n != 0 {
+        for j in 0..ch {
+            let o = span(b.output[j], n)?;
+            if j == 1 && overlaps(span(b.output[0], n)?, o) {
+                return None;
+            }
+            for i in 0..ch {
+                if b.silent_in & (1 << i) == 0 {
+                    let v = span(b.input[i], n)?;
+                    if overlaps(v, o) && (i != j || v != o) {
+                        copies |= 1 << i;
+                    }
+                }
+            }
+        }
     }
-    0
+    Some(copies)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_process_host(
+    audio: *mut c_void,
+    block: *const LFBlock,
+    report: *mut LFDisplay,
+) -> i32 {
+    // SAFETY: same call contract as lf_process with adapter input staging.
+    unsafe { process_block(audio, block, report, InputMode::Host) }
 }
 
 #[unsafe(no_mangle)]
@@ -310,11 +355,50 @@ pub unsafe extern "C" fn lf_process(
     block: *const LFBlock,
     report: *mut LFDisplay,
 ) -> i32 {
+    // SAFETY: the direct engine entry rejects overlaps that require staging.
+    unsafe { process_block(audio, block, report, InputMode::Strict) }
+}
+
+enum InputMode {
+    Strict,
+    Host,
+    #[cfg(any(test, feature = "clap"))]
+    Prepared,
+}
+
+// CLAP commits its recall before consuming the bounded GUI queue. A recall
+// published during delivery belongs to the following block.
+#[cfg(any(test, feature = "clap"))]
+pub(crate) fn begin_clap_block(audio: *mut c_void) -> bool {
+    audio_call(audio, |a| {
+        if !a.active {
+            return -2;
+        }
+        a.adopt(false);
+        0
+    }) == 0
+}
+#[cfg(any(test, feature = "clap"))]
+pub(crate) unsafe fn render_clap_block(
+    audio: *mut c_void,
+    b: &LFBlock,
+    report: &mut LFDisplay,
+) -> i32 {
+    // SAFETY: the adapter owns the live token and validated this block's planes.
+    unsafe { process_block(audio, b, report, InputMode::Prepared) }
+}
+
+unsafe fn process_block(
+    audio: *mut c_void,
+    block: *const LFBlock,
+    report: *mut LFDisplay,
+    mode: InputMode,
+) -> i32 {
     if !valid(block) || !valid(report) {
         return -1;
     }
     // SAFETY: the caller guarantees a readable block and writable report.
-    let b = unsafe { *block };
+    let mut b = unsafe { *block };
     audio_call(audio, |a| {
         if !a.active {
             return -2;
@@ -327,6 +411,12 @@ pub unsafe extern "C" fn lf_process(
             || b.silent_in >> ch != 0
             || b.reserved != 0
         {
+            return -1;
+        }
+        let Some(copies) = plane_copies(&b, ch) else {
+            return -1;
+        };
+        if copies != 0 && matches!(mode, InputMode::Strict) {
             return -1;
         }
         let Some(r) = span(report, 1) else { return -1 };
@@ -346,22 +436,12 @@ pub unsafe extern "C" fn lf_process(
                 let Some(o) = span(b.output[j], n) else {
                     return -1;
                 };
-                if overlaps(r, o) || overlaps(event_range, o) {
+                if overlaps(r, o)
+                    || overlaps(event_range, o)
+                    || (b.silent_in & (1 << j) == 0
+                        && span(b.input[j], n).is_some_and(|v| overlaps(v, r)))
+                {
                     return -1;
-                }
-                if j == 1 && span(b.output[0], n).is_some_and(|p| overlaps(p, o)) {
-                    return -1;
-                }
-                for i in 0..ch {
-                    if b.silent_in & (1 << i) != 0 {
-                        continue;
-                    }
-                    let Some(v) = span(b.input[i], n) else {
-                        return -1;
-                    };
-                    if overlaps(v, r) || overlaps(v, o) && (i != j || v != o) {
-                        return -1;
-                    }
                 }
             }
         }
@@ -376,7 +456,23 @@ pub unsafe extern "C" fn lf_process(
         if !a.engine.valid_events(b.frames, events) {
             return -1;
         }
-        a.adopt(false);
+        if copies != 0 {
+            let scratch = a.scratch.as_mut_ptr();
+            for i in 0..ch {
+                if copies & (1 << i) != 0 {
+                    // SAFETY: scratch capacity covers ch * n. Each copied plane
+                    // is initialized before render and remains private to this call.
+                    unsafe {
+                        let dst = scratch.add(i * n);
+                        dst.copy_from_nonoverlapping(b.input[i], n);
+                        b.input[i] = dst;
+                    }
+                }
+            }
+        }
+        if matches!(mode, InputMode::Strict | InputMode::Host) {
+            a.adopt(false);
+        }
         let result = a.engine.render(
             b.frames,
             events,
@@ -509,34 +605,38 @@ pub unsafe extern "C" fn lf_values(control: *mut c_void, values: *const f64) -> 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_decode(bytes: *const u8, length: u32, values: *mut f64) -> i32 {
-    if !valid(values) || !valid(bytes) {
-        return -1;
-    }
-    if length as usize > MAX_STATE {
-        return -3;
-    }
-    // SAFETY: caller owns the full input and five-value output.
-    let Some(v) = decode(unsafe { std::slice::from_raw_parts(bytes, length as usize) }) else {
-        return -3;
-    };
-    unsafe { values.cast::<Values>().write(v) };
-    0
+    crate::boundary(-6, || {
+        if !valid(values) || !valid(bytes) {
+            return -1;
+        }
+        if length as usize > MAX_STATE {
+            return -3;
+        }
+        // SAFETY: caller owns the full input and five-value output.
+        let Some(v) = decode(unsafe { std::slice::from_raw_parts(bytes, length as usize) }) else {
+            return -3;
+        };
+        unsafe { values.cast::<Values>().write(v) };
+        0
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_encode(values: *const f64, bytes: *mut u8, capacity: u32) -> i32 {
-    if !valid(values) || !valid(bytes) {
-        return -1;
-    }
-    if (capacity as usize) < STATE_SIZE {
-        return -4;
-    }
-    // SAFETY: the caller provides five readable values and checked space.
-    let v = unsafe { values.cast::<Values>().read() };
-    if !REGISTRY.iter().zip(v).all(|(p, x)| p.valid(x)) {
-        return -1;
-    }
-    unsafe { bytes.copy_from_nonoverlapping(encode(v).as_ptr(), STATE_SIZE) };
-    0
+    crate::boundary(-6, || {
+        if !valid(values) || !valid(bytes) {
+            return -1;
+        }
+        if (capacity as usize) < STATE_SIZE {
+            return -4;
+        }
+        // SAFETY: the caller provides five readable values and checked space.
+        let v = unsafe { values.cast::<Values>().read() };
+        if !REGISTRY.iter().zip(v).all(|(p, x)| p.valid(x)) {
+            return -1;
+        }
+        unsafe { bytes.copy_from_nonoverlapping(encode(v).as_ptr(), STATE_SIZE) };
+        0
+    })
 }
 
 const _: () = {
@@ -549,11 +649,13 @@ const _: () = {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lf_normalized(id: u32, value: f64) -> f64 {
-    index(id).map_or(0., |j| REGISTRY[j].normalized(value))
+    crate::boundary(0., || {
+        index(id).map_or(0., |j| REGISTRY[j].normalized(value))
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn lf_physical(id: u32, value: f64) -> f64 {
-    index(id).map_or(0., |j| REGISTRY[j].physical(value))
+    crate::boundary(0., || index(id).map_or(0., |j| REGISTRY[j].physical(value)))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lf_audio_values(audio: *mut c_void, out: *mut f64) -> i32 {
