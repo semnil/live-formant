@@ -1,0 +1,57 @@
+# Build and try Live Formant
+
+[日本語](../ja/build.md) · [Basic design](../../README.md)
+
+## Build the effects
+
+Use a native Apple silicon Mac with Xcode and its command line tools, or a Windows x64 development shell with Visual Studio 2022, MSVC and the Windows SDK. Install CMake 3.25 or newer and Rust through rustup. The repository selects Rust 1.96.0. The minimum macOS build target is 13.0. The build machine needs network access on the first run. The effect works offline.
+
+Run these commands at the repository root. Use a separate build directory per platform. The default build produces release plug-ins and a small test host. CMake puts the bundles in `build/plugins` and leaves installed plug-ins untouched.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel 2
+ctest --test-dir build -C Release --output-on-failure -j 1
+```
+
+[Kit definitions](../../cmake/Kits.cmake) pin the VST3 SDK 3.8.1, AudioUnitSDK 1.4.0 and CLAP 1.2.11 by commit and archive digest. CMake populates `build/kits`. To use an existing unpacked set, supply `-DLF_SDK_DIR=<directory>` with the same layout. Use a fresh directory after changing revisions. [Cargo.lock](../../Cargo.lock) pins the Rust dependency versions. On macOS, maintainers with bindgen-cli 0.72.1 and cbindgen 0.29.2 can run `sh scripts/check-bindings.sh` to compare the generated interfaces with the checked-in ones.
+
+## Load one format
+
+Close the host before copying. Pick one format that the host supports. On macOS copy the whole bundle into the matching user directory. Create the directory if absent. On Windows copy the VST3 bundle or CLAP file to a matching plug-in directory that the host scans. Keep the supplied license notices. Local macOS builds use an ad hoc signature and have no notarization ticket.
+
+| File | macOS user directory | Windows |
+| --- | --- | --- |
+| `Live Formant.vst3` | `~/Library/Audio/Plug-Ins/VST3/` | Bundle with `Contents/x86_64-win` |
+| `Live Formant.component` | `~/Library/Audio/Plug-Ins/Components/` | — |
+| `Live Formant.clap` | `~/Library/Audio/Plug-Ins/CLAP/` | Single file |
+
+1. Start the host, rescan effects and insert **Live Formant** on one mono or stereo voice track. Set the session to 44.1, 48, 88.2 or 96 kHz. Start at 48 kHz with a 64-frame buffer if the audio device can sustain it.
+2. Start with recorded speech. All controls start at zero, with bypass off. Set Formant 1 to +1.25 semitones and Formant 2 to −0.80. Leave brightness at 0 dB. Reduce output gain if the overload warning appears. Bypass restores the original level.
+3. For a microphone use [one monitoring path](monitoring.md). The effect opens no audio device. The host supplies the input and routes the result. Some hosts offer only generic controls or omit meter data. A VST3 host without data exchange can still process audio and edit all five controls.
+
+## Repeat the checks
+
+```sh
+cargo test --locked --release -j 2 -- --test-threads=2
+cargo run --locked --release -j 2 --example verify
+```
+
+The [synthetic test](../../examples/verify.rs) generates the two families in the [verification plan](verification.md). It checks pitch by two methods, compares harmonic amplitudes to the target and prints all 48 transitions. The [host](../../tests/host.cpp) loads each packaged image in a separate process. It uses generated input without opening an audio device. Set `LF_BENCH=1` for `ctest --test-dir build -C Release -V -R "^clap$"` to time 1,000 calls after 100 warm-up calls per combination of rate, channel count and block length. These timings measure callback cost. Measure the complete monitor path separately.
+
+## Scope of the measurements
+
+A local Apple silicon build on macOS 27.2.1 passed the test host's audio, state, latency-reporting and editor checks for all three formats. The Steinberg validator passed 47 tests. The CLAP validator passed 33 tests, skipped 10 and failed `process-varying-sample-rates` at 8 kHz. [Stream negotiation](formats.md) rejects rates outside the four listed above. No result here establishes Windows host compatibility, Apple validation with `auval`, a live streaming session or subjective sound quality.
+
+| 48 kHz synthetic check | Result |
+| --- | --- |
+| Broad peaks | 96/96 improved. Mean error fell from 9.40 to 4.48 dB. |
+| Cascaded resonators | 60/64 improved. Mean error fell from 4.77 to 2.37 dB. At 225 Hz and above, 28/32 improved. |
+| Maximum absolute F0 error across 160 cases | 0.00 Hz on the 0.01 Hz grid and 0.0029 Hz by waveform repetition |
+| Settling across 48 changes | Middle pair 25 and 25 ms, median 25 ms, maximum 30 ms |
+
+The four regressions in the second family are a limitation for higher voices. The estimates can follow a single harmonic. Listen at the intended pitch and compare at matched loudness before using the effect on air.
+
+---
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.

@@ -4,7 +4,7 @@
 
 Live Formant is an audio effect for changing the tone of a speaking voice during a live broadcast. The speaker hears the processed microphone feed while talking. The fundamental frequency (F0) carries the pitch and intonation. The effect changes the relative strength of harmonics around vocal tract resonances, called formants.
 
-**Design specification.** This directory contains the design and acceptance criteria. It contains no installable plug-in or host compatibility results.
+**Working prototype.** [Build, load and test Live Formant](docs/en/build.md). The default sound is neutral. Choose a supported rate and move one of the two formant controls to hear the effect.
 
 ## What the speaker controls
 
@@ -59,6 +59,6 @@ Rust owns digital signal processing (DSP), controls, saved state and the editor 
 
 ## License
 
-The [MIT License](LICENSE) covers the design documents, the interactive editor preview and its screenshots. The referenced software development kits are distributed separately under their own licenses.
+The [MIT License](LICENSE) covers the original source, design documents, editor preview and screenshots. External kits and dependencies retain their own licenses. The build copies the kit notices to `build/plugins/Licenses`.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

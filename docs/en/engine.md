@@ -50,7 +50,7 @@ LFDisplay 48   sequence:u64  flags:u32  silent_out:u32  applied:[f64;2]  peak:f6
 
 ## Calls and ownership
 
-All symbols use prefix `lf_` and return a signed 32-bit status. Outputs are caller-owned storage. A handle is an opaque pointer released only by its creator. Each processor owns one audio token and one control token with distinct mutable storage and shared bounded mailboxes. The editor owns neither token.
+The [generated interface](../../native/live_formant.h) uses prefix `lf_`. Operations on audio and control handles return a signed 32-bit status. Conversion helpers return a binary64 value. Native drawing helpers and view notifications are internal to each image. Outputs are caller-owned storage. A handle is an opaque pointer released only by its creator. Each processor owns one audio token and one control token with distinct mutable storage and shared bounded mailboxes. The editor owns neither token.
 
 | Operation after prefix | Context | Contract |
 | --- | --- | --- |
@@ -59,6 +59,9 @@ All symbols use prefix `lf_` and return a signed 32-bit status. Outputs are call
 | `process(audio, block, reportOut)` | Audio | One invocation per accepted host block including parameter-only calls. Borrow all spans through return only. Write the immediate display record. |
 | `load(control, bytes, length)`, `save(control, bytes, capacity, writtenOut)` | Serialized control | Read or write the exact [payload](parameters.md). Byte counts are unsigned 32-bit. A null buffer with zero capacity queries the required length for save. Never write a prefix on insufficient space. |
 | `read(control, valuesOut, displayOut)` | Serialized control | Return requested binary64 values in registry order and the last complete local display record. A remote controller receives copies by the format transport. |
+| `values(control, values)` | Serialized control | Validate and publish a complete five-value snapshot with the same generation rules as load. |
+| `audio_values(audio, out)` | Audio owner | Adopt pending recall and copy five requested values for automation interpolation or feedback. |
+| `encode(values, bytes, capacity)`, `decode(bytes, length, values)` | Serialized control | Convert the complete snapshot for adapters with an independent controller or host state container. |
 | `destroy(audio, control)` | Control after stop | Disconnect consumers, finish outstanding calls and release both tokens together exactly once. On reconfiguration save requested values, replace the pair and restore before start. |
 
 Configuration, block, output and record arguments use pointers. A nonempty array requires a properly aligned, initialized readable or writable extent, as applicable. The native caller guarantees provenance, extent, lifetime, exclusive writable access and valid handle pairs. The bridge checks nulls, alignment, checked byte counts, mask, overlap, state and indices before constructing Rust borrows. A forged pointer cannot be validated by a null check.
@@ -72,6 +75,8 @@ The controller has its own Rust model and a main-thread-only view token. Use the
 | Operation after prefix | Inputs and result |
 | --- | --- |
 | `parameter(index, descriptorOut)` | Read the [registry](parameters.md) by ordinal before activation. Return identifier, unit kind, bounds, default and name key. The adapter supplies host-specific strings and flags. |
+| `normalized(id, value)`, `physical(id, value)` | Convert finite parameter values between normalized and physical ranges. |
+| `view_recall(view)`, `view_rejected(view)` | End gestures on successful recall or signal a failed recall while keeping values. |
 | `view_create(parent, scale, locale, sink, viewOut)` | Borrow the native parent until detach. Copy the language choice and a table of edit callbacks with an opaque context. Return an owned child-view token only after a successful attachment. |
 | `view_sync(view, values, display)` | Copy a complete requested snapshot on host change, a new display record on delivery, or both. A null field leaves that part unchanged. Do not invoke edit callbacks during synchronization. |
 | `view_stream(view, state)` | On attach and on transitions copy the adapter state on the main thread. Use 0 for awaiting fresh data, 1 for standby, 2 for an unsupported rate and 3 for a confirmed reset or new start. Reject other codes with −1. Only 3 clears a latched mute. |
