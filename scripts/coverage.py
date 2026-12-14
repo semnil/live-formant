@@ -23,7 +23,7 @@ def output(*args, **kwargs):
     return result.stdout.strip()
 
 
-def collect(lines, work, command, binary, *, rust):
+def collect(lines, work, command, binary, *, rust, required=()):
     # A function can have different counters in the test and plug-in builds.
     # Match each profile to its own binary before merging the source lines.
     with tempfile.TemporaryDirectory(dir=work) as temp:
@@ -39,12 +39,17 @@ def collect(lines, work, command, binary, *, rust):
         report = output(*tools, "export", "-j", "2", "-format=lcov",
                         f"-instr-profile={profile}", binary, "-sources", source)
     hits = 0
+    calls = {}
     path = None
     for record in report.splitlines():
         if record.startswith("SF:"):
             path = Path(record[3:]).relative_to(ROOT)
             if not path.is_relative_to(source.relative_to(ROOT)):
                 raise ValueError(f"Unexpected coverage path {path}")
+        elif record.startswith("FNDA:"):
+            count, name = record[5:].split(",", 1)
+            if name in required:
+                calls[name] = int(count)
         elif record == "end_of_record":
             path = None
         elif record.startswith("DA:"):
@@ -56,12 +61,17 @@ def collect(lines, work, command, binary, *, rust):
             file = lines.setdefault(path, {})
             file[number] = file.get(number, 0) + count
             hits += count > 0
+    for name in required:
+        if not calls.get(name):
+            raise ValueError(f"{binary} did not exercise {name}")
+        print(f"{binary.parent.parent.parent.name} {name} calls={calls[name]}")
     if not hits:
         raise ValueError(f"No source lines executed in {binary}")
 
 
 def measure(build, work, llvm):
     lines = {}
+    tests = {}
     # Thin LTO can discard a function's counters while retaining its coverage map.
     env = dict(os.environ, RUSTFLAGS="-C instrument-coverage", CARGO_PROFILE_RELEASE_LTO="off",
                LLVM_PROFILE_FILE=str(work / "compiler-%p.profraw"))
@@ -74,20 +84,35 @@ def measure(build, work, llvm):
             raise ValueError(f"No binaries from cargo {mode}")
         for binary in binaries:
             command = [binary, "--test-threads=2"] if mode[0] == "test" else [binary]
-            collect(lines, work, command, binary, rust=llvm)
+            collect(tests, work, command, binary, rust=llvm)
 
-    for test, extension in [("clap", "clap"), ("vst3", "vst3"), ("au", "component"),
-                            ("au_errors", None)]:
-        binary = (build / "plugins" / f"Live Formant.{extension}" / "Contents/MacOS/Live Formant"
-                  if extension else build / "lf_au_errors")
-        command = ["ctest", "--test-dir", build, "-C", "Release", "--no-tests=error",
-                   "--output-on-failure", "-j", "1", "-R", f"^{test}$"]
-        collect(lines, work, command, binary, rust=llvm if test == "clap" else None)
+    # Measure both sides of the bridge in separate builds. Each binary has a
+    # single profiler runtime, read by the LLVM tools that match its compiler.
+    common = ("lf_parameter", "lf_decode", "lf_encode", "lf_audio_values")
+    required = {"au": common, "vst3": common + ("lf_normalized", "lf_physical")}
+    formats = {"vst3": "vst3", "au": "component", "au_errors": None}
+    for mode, tools in (("RUST", llvm), ("NATIVE", None)):
+        tree = build / mode
+        cases = {**formats, "clap": "clap"} if tools else formats
+        for test, extension in cases.items():
+            binary = (tree / "plugins" / f"Live Formant.{extension}" / "Contents/MacOS/Live Formant"
+                      if extension else tree / "lf_au_errors")
+            command = ["ctest", "--test-dir", tree, "-C", "Release", "--no-tests=error",
+                       "--output-on-failure", "-j", "1", "-R", f"^{test}$"]
+            collect(lines, work, command, binary, rust=tools,
+                    required=required.get(test, ()) if tools else ())
+
+    # Only plug-in builds define the set of product lines. Count hits from
+    # tests and examples on those lines without importing test-only branches.
+    for path, counts in lines.items():
+        extra = tests.get(path, {})
+        for number in counts:
+            counts[number] += extra.get(number, 0)
     return lines
 
 
 def write(lines, dest):
-    for name in ("src/engine.rs", "src/signal.rs", "src/clap/mod.rs", "native/vst.cpp",
+    for name in ("src/bridge.rs", "src/engine.rs", "src/signal.rs", "src/clap/mod.rs", "native/vst.cpp",
                  "native/au.mm", "native/editor.mm", "native/common.hpp"):
         if not any(lines.get(Path(name), {}).values()):
             raise ValueError(f"Missing coverage for {name}")

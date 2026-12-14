@@ -44,7 +44,7 @@ Rust owns digital signal processing (DSP), controls, saved state and the editor 
 
 Use 44.1, 48, 88.2 or 96 kHz. After a rejected setup, choose a supported rate and restart processing. Your settings are retained. If AUv2 rendering fails, the plug-in silences valid output buffers even in bypass. Check routing before going live. The host decides what listeners hear if it disconnects the effect.
 
-The [coverage check](.github/workflows/coverage.yml) measures lines in `src/` and `native/` exercised by Rust tests, synthetic signals and the macOS test host. It excludes Windows-only code and third-party development kits.
+The [coverage check](.github/workflows/coverage.yml) counts lines in `src/` and `native/` built into the macOS plug-ins. It combines Rust tests and synthetic signals with host tests for all three formats. Separate builds measure the Rust and C++ sides of VST3 and AUv2. Test-only code, Windows-only code and external development kits are excluded.
 
 ## Editor
 

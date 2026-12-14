@@ -11,11 +11,14 @@ extern "C" void monitorRender(bool enable);
 extern "C" unsigned renderCalls();
 // Exercise the embedded model without opening a window or posting input events.
 @interface NSView (HostTest)
-- (void)tick;
+- (NSTimer *)timer;
 - (void)emit:(uint32_t)action event:(NSEvent *)event value:(double)value;
 @end
 static bool statusIs(NSView *panel, NSString *en, NSString *ja) {
-  [panel tick];
+  // Fire the scheduled callback synchronously, even when the run loop is idle.
+  if (!panel.timer.valid)
+    return false;
+  [panel.timer fire];
   NSString *s = [panel.subviews[10] accessibilityLabel];
   return [s isEqualToString:en] || [s isEqualToString:ja];
 }
@@ -918,7 +921,8 @@ void testAU(Module &m) {
       [panel.subviews[1] emit:1 event:nil value:456];
       CHECK(!AudioUnitReset(au, 0, 0));
       render(103 + i);
-      [panel tick];
+      CHECK(panel.timer.valid);
+      [panel.timer fire];
       [panel.subviews[1] emit:2 event:nil value:524];
       [panel.subviews[1] emit:4 event:nil value:524];
       EXPECT(!AudioUnitGetParameter(au, 100, 0, 0, &actual) && actual == 1.f);
