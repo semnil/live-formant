@@ -192,27 +192,32 @@ fn bridge_validation() {
         let (mut a, mut c) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(lf_create(&cfg(48000, 1), &mut a, &mut c), 0);
         let mut v = [0.25f32; 6];
+        let plane = v.as_mut_ptr();
         let mut report = LFDisplay::default();
         let mut block = LFBlock {
             frames: 4,
             silent_in: 0,
             count: 0,
             reserved: 0,
-            input: [v.as_ptr(), ptr::null()],
-            output: [v.as_mut_ptr(), ptr::null_mut()],
+            input: [plane, ptr::null()],
+            output: [plane, ptr::null_mut()],
             events: ptr::null(),
         };
         assert_eq!(lf_process(a, &block, &mut report), -2);
         assert_eq!(lf_start(a), 0);
         assert_eq!(lf_process(a, &block, &mut report), 0);
         assert_eq!(report.sequence, 1);
-        block.output[0] = v.as_mut_ptr().add(1);
+        block.output[0] = plane.add(1);
         assert_eq!(lf_process(a, &block, &mut report), -1);
         assert_eq!(v, [0.25; 6]);
         v = [0.1, 0.2, 0.3, 0.4, -1., 0.25];
+        let plane = v.as_mut_ptr();
+        block.input[0] = plane;
+        block.output[0] = plane.add(1);
         assert_eq!(lf_process_host(a, &block, &mut report), 0);
         assert_eq!(v, [0.1, 0.1, 0.2, 0.3, 0.4, 0.25]);
         v[0] = 0.25;
+        block.output[0] = v.as_mut_ptr().add(1);
         block.input[0] = ptr::null();
         block.silent_in = 1;
         assert_eq!(lf_process(a, &block, &mut report), 0);

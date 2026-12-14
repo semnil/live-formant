@@ -1,0 +1,45 @@
+name: Check memory ownership
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ownership:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: 2
+      NIGHTLY: nightly-2026-06-25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Miri and the Rust standard library
+        timeout-minutes: 7
+        run: |
+          rustup toolchain install "$NIGHTLY" --no-self-update --profile minimal --component miri,rust-src
+          cargo +"$NIGHTLY" fetch --locked
+          cargo +"$NIGHTLY" miri setup
+      - name: Check buffer and shared record access with Miri
+        timeout-minutes: 5
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: |
+          cargo +"$NIGHTLY" miri test --offline --locked --test core bridge_validation -- --exact --test-threads=1
+          cargo +"$NIGHTLY" miri test --offline --locked --test realtime --test ownership -- --test-threads=1
+      - name: Check concurrent recalls with ThreadSanitizer
+        timeout-minutes: 6
+        env:
+          RUSTFLAGS: -Zsanitizer=thread
+        run: cargo +"$NIGHTLY" test --locked -Zbuild-std --target aarch64-apple-darwin --test ownership -- --test-threads=1
+      - name: Check AUv2 scheduling with native ThreadSanitizer
+        timeout-minutes: 6
+        run: |
+          rustup toolchain install 1.96.0 --no-self-update --profile minimal
+          cmake -S . -B instrumented -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS=-fsanitize=thread -DCMAKE_OBJCXX_FLAGS=-fsanitize=thread \
+            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread
+          cmake --build instrumented --target lf_au_errors --parallel 2
+          ctest --test-dir instrumented -R '^au_errors$' --no-tests=error --output-on-failure -j 1
