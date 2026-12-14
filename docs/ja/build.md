@@ -20,6 +20,8 @@ ctest --test-dir build -C Release --output-on-failure -j 1
 
 Python 3.11 以降を使い、出力先は新しいディレクトリにします。[梱包ツール](../../scripts/package.py)は各ライセンス文書をビルドに使った原本と照合し、ファイル一覧を検査して、展開したコピーから各プラグインを読み込みます。両 OS で CPU の種類、依存先、ホストが呼び出す入口を検査し、macOS では登録情報と署名も調べます。各形式の版は Cargo.toml から取得します。[自動試験](../../.github/workflows/packages.yml)では各 ZIP と照合用の SHA-256 を7日間保存します。Apple シリコン用 ZIP は試験用のアドホック署名付きです。Windows x64 用 ZIP には Authenticode 署名がありません。
 
+両 OS で、CTest と梱包ツールは試験用ホストを使い、VST3 の音声処理部と制御部が `PClassInfo2.version` で返す版を `Cargo.toml` の版と照合します。
+
 ```sh
 python3 scripts/package.py build dist
 ```

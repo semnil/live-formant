@@ -131,7 +131,10 @@ def package(build, dest, kits):
         for ext in ENTRY:
             bundle = restored / ("Live Formant." + ext)
             module = (mac_check if MAC else windows_check)(bundle, ext)
-            subprocess.run([host, ext, module], check=True, timeout=90)
+            command = [host, ext, module]
+            if ext == "vst3":
+                command.append(VERSION)
+            subprocess.run(command, check=True, timeout=90)
         # Publish only after all tests, without replacing an earlier run.
         os.link(candidate, path)
     digest = sha256(path.read_bytes()).hexdigest()

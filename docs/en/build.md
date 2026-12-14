@@ -20,6 +20,8 @@ ctest --test-dir build -C Release --output-on-failure -j 1
 
 Use Python 3.11 or later and a fresh output directory. The [packaging tool](../../scripts/package.py) compares each notice with the source used for the build, checks the file list and reopens every plug-in from an extracted copy. It inspects architecture, dependencies and entry points on each platform, plus macOS registration and signatures. Cargo.toml supplies the version for every format. The [archive workflow](../../.github/workflows/packages.yml) keeps each ZIP and its SHA-256 checksum for seven days. The Apple silicon ZIP has an ad hoc signature for tests. The Windows x64 ZIP has no Authenticode signature.
 
+On both platforms, CTest and the packaging tool use the test host to compare the `PClassInfo2.version` values for the VST3 processor and controller with `Cargo.toml`.
+
 ```sh
 python3 scripts/package.py build dist
 ```
