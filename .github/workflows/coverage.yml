@@ -1,0 +1,77 @@
+name: Test coverage
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - name: Install the matching Rust coverage tools and fetch locked crates
+        timeout-minutes: 6
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --no-self-update --component llvm-tools-preview
+          cargo fetch --locked
+      - name: Configure independent Rust and Clang profiles with the same SDKs
+        timeout-minutes: 6
+        run: |
+          for mode in RUST NATIVE; do
+            cmake -G Ninja -S . -B "build/$mode" -DCMAKE_BUILD_TYPE=Release \
+              -DLF_COVERAGE="$mode" -DLF_SDK_DIR="$PWD/build/kits"
+          done
+      - name: Build the instrumented plug-ins and test hosts
+        timeout-minutes: 22
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          cmake --build build/RUST --config Release --parallel 2
+          cmake --build build/NATIVE --config Release --parallel 2 --target live_vst live_au lf_au_errors lf_host
+      - name: Measure Rust tests, synthetic signals and native host tests
+        timeout-minutes: 8
+        run: python3 -B scripts/coverage.py build "$(rustc --print target-libdir)/../bin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        with:
+          name: coverage-macos
+          path: build/lcov.info
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only the uploader needs an identity token. No project code runs here.
+  coverage:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 5
+        with:
+          name: coverage-macos
+          path: coverage-reports
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        timeout-minutes: 5
+        with:
+          use_oidc: true
+          disable_search: true
+          fail_ci_if_error: true
+          files: ./coverage-reports/lcov.info
+          name: macos
+          flags: macos

@@ -1,5 +1,7 @@
 # Live Formant
 
+[![Test coverage on macOS](https://codecov.io/gh/semnil/live-formant/branch/main/graph/badge.svg)](https://codecov.io/gh/semnil/live-formant)
+
 [日本語](README.ja.md)
 
 Live Formant is an audio effect for changing the tone of a speaking voice during a live broadcast. The speaker hears the processed microphone feed while talking. The fundamental frequency (F0) carries the pitch and intonation. The effect changes the relative strength of harmonics around vocal tract resonances, called formants.
@@ -41,6 +43,8 @@ The target is zero added samples of fixed delay. Filters can still change phase.
 Rust owns digital signal processing (DSP), controls, saved state and the editor model. CLAP uses a Rust entry point. VST3 and AUv2 use small C++ adapters for their development kits. The views embed into native windows. Editor changes and automation share the same parameter definitions. Closing the window leaves audio running.
 
 Use 44.1, 48, 88.2 or 96 kHz. After a rejected setup, choose a supported rate and restart processing. Your settings are retained. If AUv2 rendering fails, the plug-in silences valid output buffers even in bypass. Check routing before going live. The host decides what listeners hear if it disconnects the effect.
+
+The [coverage check](.github/workflows/coverage.yml) counts lines in `src/` and `native/` built into the macOS plug-ins. It combines Rust tests and synthetic signals with host tests for all three formats. Separate builds measure the Rust and C++ sides of VST3 and AUv2. Test-only code, Windows-only code and external development kits are excluded.
 
 ## Editor
 
