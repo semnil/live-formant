@@ -68,18 +68,20 @@ A local Apple silicon build on macOS 27.2.1 passed the test host's audio, state,
 
 | 48 kHz synthetic check | Result |
 | --- | --- |
-| Broad peaks | 96/96 improved. Mean error fell from 9.40 to 4.48 dB. |
-| Cascaded resonators | 60/64 improved. Mean error fell from 4.77 to 2.37 dB. At 225 Hz and above, 28/32 improved. |
-| Maximum absolute F0 error across 160 cases | 0.00 Hz on the 0.01 Hz grid and 0.0029 Hz by waveform repetition |
-| Settling across 48 changes | Middle pair 25 and 25 ms, median 25 ms, maximum 30 ms |
-| Strongest sideband, broad peaks | −24.57 dB at 1130 Hz. Total −22.42 dB. F0 90 Hz, centers 730 and 1350 Hz, shifts +3 and −3 semitones. |
-| Strongest sideband, cascaded resonators | −32.93 dB at 655 Hz. Total −29.61 dB. F0 105 Hz, centers 670 and 1590 Hz, shifts +2 and −2 semitones. |
+| Broad peaks | 96/96 improved. Mean error fell from 9.40 to 4.30 dB. |
+| Cascaded resonators | 60/64 improved. Mean error fell from 4.77 to 2.29 dB. At 225 Hz and above, 28/32 improved. |
+| Maximum absolute F0 error across 160 cases | 0.00 Hz on the 0.01 Hz grid and 0.0017 Hz by waveform repetition |
+| Settling across 48 changes | Middle pair 30 and 30 ms, median 30 ms, maximum 40 ms |
+| Strongest sideband, broad peaks | −49.92 dB at 1140 Hz. Total −50.59 dB. F0 160 Hz, centers 730 and 1350 Hz, shifts +3 and −3 semitones. |
+| Strongest sideband, cascaded resonators | −56.80 dB at 1445 Hz. Total −56.97 dB. F0 135 Hz, centers 670 and 1590 Hz, shifts +2 and −2 semitones. |
 
 The [sideband check](verification.md) compares the strongest nonharmonic component with the strongest harmonic. The total compares nonharmonic power with harmonic power in that same case. The largest input peak ratio was −166.05 dB. All 160 input peaks fell below the reporting floor, so their frequencies appear as `n/a`.
 
-The multiple of F0 nearest the peak can differ from the one that explains its position. At F0 90 Hz, the 1130 Hz peak is 40 Hz below 1170 Hz and 500 Hz above 630 Hz. At F0 105 Hz, the 655 Hz peak is 25 Hz above 630 Hz and 500 Hz below 1155 Hz. A peak landed at `n × F0 ± 500 Hz` for a nonnegative integer `n` in 84/88 broad-peak cases and 50/62 resonator cases with a reported frequency. The floor excluded 8 of 96 and 2 of 64 cases respectively.
+The strongest peak was at `n × F0 ± 500 Hz` for a nonnegative integer `n` in 83/88 broad-peak cases and 43/62 resonator cases with a reported frequency. The floor excluded 8 of 96 and 2 of 64 cases respectively. The nearest harmonic can differ from the one that explains the 500 Hz offset. At F0 160 Hz, 1140 Hz is 20 Hz above 1120 Hz and 500 Hz above 640 Hz. At F0 135 Hz, 1445 Hz is 40 Hz below 1485 Hz and 500 Hz above 945 Hz.
 
-The main source of these sidebands was variation in filter coefficients during the [2 ms analysis and adjustment cycle](signal.md). In a temporary build with both intervals set to 2.5 ms, the most common separation moved to 400 Hz (77/80 and 57/62). The largest peak reached −20.61 dB. In a separate check, holding the filter targets fixed for the second half of the two peak cases in the table put both peaks below the reporting floor. These measurements do not establish audibility on speech or change the acceptance criteria.
+Before averaging, the strongest peaks reached −24.57 dB at F0 90 Hz (centers 730 and 1350 Hz, shifts +3 and −3 semitones) and −32.93 dB at F0 105 Hz (centers 670 and 1590 Hz, shifts +2 and −2 semitones). Moving the analysis and adjustment interval from 2 to 2.5 ms shifted the most common offset to 400 Hz (77/80 and 57/62). The largest peak reached −20.61 dB. Holding the filter targets fixed in the second half of the original two cases put both peaks below the reporting floor.
+
+The [2 ms updates](signal.md) turned fluctuations in the estimated centers and confidence into changes in the filter targets. Averaging five autocorrelations before finding peaks reduced the strongest sideband in those same two cases to −64.15 and −70.87 dB. The median settling time rose from 25 to 30 ms and the maximum from 30 to 40 ms. The sideband measurements do not establish audibility on speech or affect pass or fail.
 
 The four `timbre` lines describe the resonator cases that did not improve. Each line summarizes the second half of the signal. `max_abs_applied` gives the largest absolute shift in semitones for each band. `flags` combines the display flags from all blocks in that interval using bitwise OR.
 
