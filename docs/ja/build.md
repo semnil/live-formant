@@ -14,6 +14,8 @@ cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure -j 1
 ```
 
+`build/plugins` 内のファイルが欠けている場合や、元のファイルより古い場合は、`cmake --build build --config Release --parallel 2` をもう一度実行します。標準のビルドで、該当するプラグインとライセンスファイルが復元されます。macOS では、バンドルごとに実行ファイル、`Info.plist`、`_CodeSignature/CodeResources` をまとめて1回の署名で作ります。変更がないときも Rust の依存関係や開発キットのソースを調べることがありますが、コピーと署名は省きます。
+
 [開発キットの定義](../../cmake/Kits.cmake)で VST3 SDK 3.8.1、AudioUnitSDK 1.4.0、CLAP 1.2.11 のコミットと、ダウンロードしたファイルを照合するハッシュ値を固定しています。CMake は `build/kits` に展開します。同じ配置で展開済みのものを使うときは `-DLF_SDK_DIR=<directory>` で場所を指定します。版を変えたときは新しいディレクトリを使ってください。Rust の依存関係は [Cargo.lock](../../Cargo.lock) で固定しています。macOS で bindgen-cli 0.72.1 と cbindgen 0.29.2 が使える場合は、`sh scripts/check-bindings.sh` で接続部を再生成し、リポジトリ内のファイルと照合できます。
 
 ## 配布用ファイルを検査する

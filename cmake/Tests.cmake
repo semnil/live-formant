@@ -30,12 +30,14 @@ if(APPLE)
   set_target_properties(lf_au_errors PROPERTIES OBJCXX_STANDARD 23)
   target_compile_options(lf_au_errors PRIVATE -fobjc-arc)
   target_compile_definitions(lf_au_errors PRIVATE lf_parameter=test_parameter lf_reset=test_reset)
-  get_target_property(au_libs live_au LINK_LIBRARIES)
+  get_target_property(au_libs au_module LINK_LIBRARIES)
   target_link_libraries(lf_au_errors PRIVATE ${au_libs})
   add_test(NAME au_errors COMMAND lf_au_errors)
   set_tests_properties(au_errors PROPERTIES TIMEOUT 20)
   set(vst_path "${out}/Live Formant.vst3")
 else()
+  # package.py loads the Release host from the same path with Ninja and Visual Studio.
+  set_target_properties(lf_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/Release")
   # Instrument only our test executable. No probe code is linked into the effects.
   kit(detours microsoft/Detours 8ec477064c39a260fb6d9916c3e602168e63c0a4
       2fb5d0f5fe26aa86d8f53a144ca50e98404a02c1e9e3b01a81756550151d889e)
