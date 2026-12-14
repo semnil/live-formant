@@ -132,32 +132,42 @@ fn resonance_bandwidth() {
 
 #[test]
 fn bell_bandwidth() {
-    // At 600 Hz, the two points at half the peak gain in dB measured
-    // 209.729–209.943 Hz apart across all rates and both boosts and cuts.
-    // Allow 0.30 Hz for the observed 0.272 Hz maximum deviation (rounded up).
-    // 24 bisections constrain each edge to a bracket narrower than 0.00004 Hz.
-    let center = 600.;
     for rate in RATES.map(f64::from) {
-        for gain in [-9., -3., 3., 9.] {
-            let h = impulse(Section::bell(rate, center, gain));
-            let edge = |mut outside: f64| {
-                let mut inside = center;
-                for _ in 0..24 {
-                    let hz = (outside + inside) / 2.;
-                    let db = 20. * magnitude(&h, rate, hz).log10();
-                    if db / gain > 0.5 {
-                        inside = hz;
-                    } else {
-                        outside = hz;
+        for center in (100..=3600).step_by(100).map(f64::from) {
+            let w = TAU * center / rate;
+            // The two half-gain points in dB are 2 atan(alpha) radians apart.
+            // Compare the measured span to the design, independently of Section::bell.
+            let expected = rate / PI * (210. * w.sin() / (2. * center)).atan();
+            for gain in [-9., -3., 3., 9.] {
+                let h = impulse(Section::bell(rate, center, gain));
+                let relative_db = |hz| 20. * magnitude(&h, rate, hz).log10() / gain;
+                assert!(relative_db(center) > 0.5);
+                let edge = |mut outside: f64| {
+                    assert!(relative_db(outside) < 0.5);
+                    let mut inside = center;
+                    for _ in 0..32 {
+                        let hz = (outside + inside) / 2.;
+                        if relative_db(hz) > 0.5 {
+                            inside = hz;
+                        } else {
+                            outside = hz;
+                        }
                     }
-                }
-                (outside + inside) / 2.
-            };
-            let width = edge(2. * center) - edge(0.);
-            assert!(
-                (width - 210.).abs() <= 0.30,
-                "bell at {rate} Hz, {gain} dB: width {width} Hz"
-            );
+                    (outside + inside) / 2.
+                };
+                // Bracket both sides out to DC and Nyquist. A 100 Hz bell
+                // has an upper edge near 250 Hz, beyond twice its center.
+                let low = edge(0.);
+                let high = edge(rate / 2.);
+                let width = high - low;
+                // With 8192 impulse samples and 32 bisections per edge the
+                // largest error across 576 cases was 0.0000096 Hz. Allow
+                // 0.00002 Hz for truncation, bisection and platform rounding.
+                assert!(
+                    (width - expected).abs() <= 0.00002,
+                    "bell at {rate} Hz, center {center} Hz, {gain} dB: width {width} Hz, expected {expected} Hz"
+                );
+            }
         }
     }
 }
