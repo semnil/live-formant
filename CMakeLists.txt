@@ -45,13 +45,17 @@ function(plugin_files target)
   add_custom_target(${target} ALL DEPENDS ${ARGN})
 endfunction()
 
-# Each notice must be recoverable without re-running CMake configuration.
-function(notice name source)
-  set(dest "${out}/Licenses/${name}.txt")
+function(stage_file source dest)
+  get_filename_component(directory "${dest}" DIRECTORY)
   add_custom_command(OUTPUT "${dest}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${out}/Licenses"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${directory}"
     COMMAND ${CMAKE_COMMAND} -E copy "${source}" "${dest}"
     DEPENDS "${source}" VERBATIM)
+endfunction()
+
+function(notice name source)
+  set(dest "${out}/Licenses/${name}.txt")
+  stage_file("${source}" "${dest}")
   set(notices ${notices} "${dest}" PARENT_SCOPE)
 endfunction()
 notice(Live-Formant "${PROJECT_SOURCE_DIR}/LICENSE")
@@ -120,29 +124,37 @@ function(package target ext binary)
     endif()
     set(plist "${CMAKE_BINARY_DIR}/${ext}.plist")
     configure_file(cmake/Info.plist.in "${plist}" @ONLY)
-    # Signing writes both the Mach-O signature and CodeResources. Keep the
-    # three files in a single rule so any missing member rebuilds the bundle.
-    set(executable "${dest}/Contents/MacOS/Live Formant")
     set(info "${dest}/Contents/Info.plist")
-    set(outputs "${executable}" "${info}" "${dest}/Contents/_CodeSignature/CodeResources")
-    add_custom_command(OUTPUT ${outputs}
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${dest}/Contents/MacOS"
-      COMMAND ${CMAKE_COMMAND} -E copy "${plist}" "${info}"
-      COMMAND ${CMAKE_COMMAND} -E copy "${binary}" "${executable}"
-      COMMAND codesign --force --sign - "${dest}"
-      DEPENDS "${binary}" "${plist}" VERBATIM)
+    set(executable "${dest}/Contents/MacOS/Live Formant")
+    set(signature "${dest}/Contents/_CodeSignature/CodeResources")
+    if(CMAKE_GENERATOR MATCHES "^Ninja")
+      # Signing changes the executable as well as CodeResources. Keep both
+      # as outputs so Ninja never sees a command modifying its own input.
+      add_custom_command(OUTPUT "${executable}" "${info}" "${signature}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${dest}/Contents/MacOS"
+        COMMAND ${CMAKE_COMMAND} -E copy "${plist}" "${info}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${binary}" "${executable}"
+        COMMAND codesign --force --sign - "${dest}"
+        DEPENDS "${binary}" "${plist}" VERBATIM)
+    else()
+      # Make only touches secondary outputs of a multi-output rule. Give
+      # each file its own timestamp check and sign after both copies.
+      stage_file("${plist}" "${info}")
+      stage_file("${binary}" "${executable}")
+      add_custom_command(OUTPUT "${signature}"
+        COMMAND codesign --force --sign - "${dest}"
+        # codesign writes the executable too. Keep CodeResources at least as new.
+        COMMAND ${CMAKE_COMMAND} -E touch_nocreate "${signature}"
+        DEPENDS "${info}" "${executable}" VERBATIM)
+    endif()
+    plugin_files(${target} "${info}" "${executable}" "${signature}")
   else()
     if(ext STREQUAL "vst3")
       set(dest "${dest}/Contents/x86_64-win/Live Formant.vst3")
     endif()
-    get_filename_component(directory "${dest}" DIRECTORY)
-    set(outputs "${dest}")
-    add_custom_command(OUTPUT "${dest}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${directory}"
-      COMMAND ${CMAKE_COMMAND} -E copy "${binary}" "${dest}"
-      DEPENDS "${binary}" VERBATIM)
+    stage_file("${binary}" "${dest}")
+    plugin_files(${target} "${dest}")
   endif()
-  plugin_files(${target} ${outputs})
 endfunction()
 
 set(clap_binary "${cargo}-clap/${arch}/release/${clap_lib}")
