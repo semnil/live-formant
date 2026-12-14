@@ -1415,6 +1415,15 @@ void testAU(Module &m) {
   CHECK(component);
   AudioUnit au = nullptr;
   CHECK(!AudioComponentInstanceNew(component, &au));
+  auto saveState = [au]() -> NSDictionary * {
+    CFPropertyListRef data = nullptr;
+    UInt32 size = sizeof(data);
+    CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
+                                &size));
+    return CFBridgingRelease(data);
+  };
+  NSString *initialName = saveState()[@"name"];
+  CHECK([initialName isEqualToString:@"Untitled"]);
   AudioStreamBasicDescription fmt{32000.,
                                   kAudioFormatLinearPCM,
                                   UInt32(kAudioFormatFlagsNativeFloatPacked) |
@@ -1478,17 +1487,54 @@ void testAU(Module &m) {
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_Latency, 0, 0, &latency,
                               &size) &&
         latency == 0);
-  CFPropertyListRef data = nullptr;
-  size = sizeof(data);
-  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
-                              &size));
-  NSDictionary *dict = (__bridge NSDictionary *)data;
+  for (UInt32 id = 100; id <= 104; ++id) {
+    AudioUnitParameterInfo info{};
+    size = sizeof(info);
+    CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ParameterInfo, 0, id,
+                                &info, &size));
+    CHECK((info.flags & kAudioUnitParameterFlag_HasCFNameString) &&
+          info.cfNameString && CFStringGetLength(info.cfNameString));
+    CHECK([(__bridge NSString *)info.cfNameString
+        isEqualToString:[NSString stringWithUTF8String:info.name]]);
+    if (info.flags & kAudioUnitParameterFlag_CFNameRelease)
+      CFRelease(info.cfNameString);
+  }
+  AUPreset custom{-1, CFSTR("Voice A")};
+  CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &custom, sizeof(custom)));
+  NSDictionary *dict = saveState();
+  CHECK([dict[@"name"] isEqualToString:@"Voice A"]);
   CHECK([dict[@"type"] unsignedIntValue] == 'aufx' &&
         [dict[@"data"] length] == 68);
-  CHECK(!AudioUnitSetParameter(au, 103, 0, 0, 0., 0));
-  CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
-                              size));
-  CFRelease(data);
+
+  struct PresetChanges {
+    unsigned count = 0;
+    NSString *name = nil;
+
+    static NSString *currentName(AudioUnit unit) {
+      AUPreset preset{};
+      UInt32 size = sizeof(preset);
+      CHECK(!AudioUnitGetProperty(unit, kAudioUnitProperty_PresentPreset, 0, 0,
+                                  &preset, &size));
+      return CFBridgingRelease(preset.presetName);
+    }
+  } changes;
+  auto listener = [](void *context, AudioUnit unit, AudioUnitPropertyID id,
+                     AudioUnitScope scope, AudioUnitElement element) {
+    CHECK(id == kAudioUnitProperty_PresentPreset &&
+          scope == kAudioUnitScope_Global && element == 0);
+    auto &observed = *static_cast<PresetChanges *>(context);
+    observed.name = PresetChanges::currentName(unit);
+    ++observed.count;
+  };
+  CHECK(!AudioUnitAddPropertyListener(au, kAudioUnitProperty_PresentPreset,
+                                      listener, &changes));
+  custom.presetName = CFSTR("Voice B");
+  CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &custom, sizeof(custom)));
+  CHECK(changes.count == 1 && [changes.name isEqualToString:@"Voice B"]);
+  changes.count = 0;
+
   AudioTimeStamp time{};
   time.mFlags = kAudioTimeStampSampleTimeValid;
   auto render = [&](int i) {
@@ -1506,9 +1552,46 @@ void testAU(Module &m) {
       CHECK((flags & kAudioUnitRenderAction_OutputIsSilence) &&
             buf.y == Samples{});
   };
-  for (int i = 0; i < 16; i++)
+
+  auto restoreState = [au](NSDictionary *state) {
+    CFPropertyListRef data = (__bridge CFPropertyListRef)state;
+    return AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
+                                sizeof(data));
+  };
+  CHECK(!AudioUnitSetParameter(au, 103, 0, 0, 0., 0));
+  // Consume the 0 dB edit and let the 240-frame gain ramp finish before
+  // attempting to restore the saved -6 dB setting.
+  for (int i = 0; i < 5; ++i)
+    render(i);
+  CHECK(buf.y == buf.x);
+  NSMutableDictionary *modified = [dict mutableCopy];
+  modified[@"name"] = @42;
+  CHECK(restoreState(modified) == kAudioUnitErr_InvalidPropertyValue);
+  CHECK(changes.count == 0);
+  CHECK([PresetChanges::currentName(au) isEqualToString:@"Voice B"]);
+  AudioUnitParameterValue level = -1;
+  CHECK(!AudioUnitGetParameter(au, 103, 0, 0, &level) && level == 0);
+  for (int i = 5; i < 10; ++i) {
+    render(i);
+    CHECK(buf.y == buf.x);
+  }
+
+  CHECK(!restoreState(dict));
+  EXPECT(changes.count == 1 && [changes.name isEqualToString:@"Voice A"]);
+  CHECK([PresetChanges::currentName(au) isEqualToString:@"Voice A"]);
+  CHECK(!AudioUnitGetParameter(au, 103, 0, 0, &level) && level == -6);
+  for (int i = 10; i < 16; ++i)
     render(i);
   buf.check(pow(10., -6. / 20));
+
+  changes.count = 0;
+  [modified removeObjectForKey:@"name"];
+  CHECK(!restoreState(modified));
+  EXPECT(changes.count == 1 && [changes.name isEqualToString:initialName]);
+  EXPECT([PresetChanges::currentName(au) isEqualToString:initialName]);
+  EXPECT([saveState()[@"name"] isEqualToString:initialName]);
+  CHECK(!AudioUnitRemovePropertyListenerWithUserData(
+      au, kAudioUnitProperty_PresentPreset, listener, &changes));
   AudioUnitParameterEvent ev{};
   ev.parameter = 103;
   ev.eventType = kParameterEvent_Ramped;

@@ -46,6 +46,8 @@ Produce a `.component` bundle of type `aufx`. Register a stable manufacturer, su
 
 If `RenderBus` fails, return the original error, including any error from the upstream unit. Zero the verified writable spans of the original output buffers and set `kAudioUnitRenderAction_OutputIsSilence`. A failed render must leave the host free to retry at the same timestamp.
 
+Publish the five parameter names as both UTF-8 and `CFString`. Keep the current user preset name in the AU class-info dictionary. Use `Untitled`, the name of a new instance, if the name is missing on save or restore. Validate the common settings and any supplied name before applying either. After a successful restore, notify the host once through `kAudioUnitProperty_PresentPreset`.
+
 Expose global controls in physical units. Feed immediate and scheduled parameter events into one timeline. Carry ramp progress through render slices. Route `kAudioUnitProperty_BypassEffect` to the common bypass transition and prevent a second abrupt bypass in the wrapper. Place the common payload in the class-info property list, preserving component identification. Expose the editor through the Cocoa view factory.
 
 Route `kAudioUnitResetSelect` to an atomic request. Only the render thread resets the SDK timestamp and engine in `RenderBus`. Validate an entire scheduled batch before writing it. Use `AUParameterListenerNotify` for host bypass changes. A state restore ends a drag only on success. Reset and initialization leave gestures intact.

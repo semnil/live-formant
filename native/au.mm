@@ -14,6 +14,7 @@ struct Telemetry {
   UInt32 state;
   UInt32 generation, reset, rejected;
 };
+NSString *const defaultPresetName = @"Untitled";
 constexpr auto bypass = kAudioUnitProperty_BypassEffect;
 constexpr auto cocoa = kAudioUnitProperty_CocoaUI;
 constexpr auto invalid = kAudioUnitErr_InvalidParameter;
@@ -187,11 +188,11 @@ public:
     auto j = lf::ordinal(id);
     if (s || j < 0)
       return invalid;
-    const char *names[] = {"Formant 1", "Formant 2", "Brightness",
-                           "Output gain", "Bypass"};
+    const CFStringRef names[] = {CFSTR("Formant 1"), CFSTR("Formant 2"),
+                                 CFSTR("Brightness"), CFSTR("Output gain"),
+                                 CFSTR("Bypass")};
     auto spec = lf::param(j);
     p = {};
-    std::strncpy(p.name, names[j], sizeof(p.name) - 1);
     p.unit = j < 2    ? kAudioUnitParameterUnit_RelativeSemiTones
              : j == 4 ? kAudioUnitParameterUnit_Boolean
                       : kAudioUnitParameterUnit_Decibels;
@@ -200,6 +201,7 @@ public:
     p.defaultValue = spec.initial;
     p.flags =
         kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable;
+    FillInParameterName(p, names[j], false);
     if (j < 4)
       p.flags |= kAudioUnitParameterFlag_CanRamp;
     return noErr;
@@ -392,12 +394,17 @@ public:
     lf::Payload bytes{};
     if (!out || lf_encode(settings().data(), bytes.data(), bytes.size()))
       return kAudio_ParamError;
+    AUPreset preset{};
+    if (auto status = DispatchGetProperty(kAudioUnitProperty_PresentPreset,
+                                          kAudioUnitScope_Global, 0, &preset))
+      return status;
+    NSString *name = CFBridgingRelease(preset.presetName);
     *out = CFBridgingRetain(@{
       @"version" : @0,
       @"type" : @(uint32_t('aufx')),
       @"subtype" : @(uint32_t('LvFm')),
       @"manufacturer" : @(uint32_t('Smnl')),
-      @"name" : @"Live Formant",
+      @"name" : name ?: defaultPresetName,
       @"data" : [NSData dataWithBytes:bytes.data() length:bytes.size()]
     });
     return noErr;
@@ -421,11 +428,17 @@ public:
         lf_decode(static_cast<const uint8_t *>(data.bytes), data.length,
                   v.data()))
       return kAudioUnitErr_InvalidPropertyValue;
+    NSString *name = dict[@"name"];
+    if (name && ![name isKindOfClass:NSString.class])
+      return kAudioUnitErr_InvalidPropertyValue;
     if (!core.recall(v))
       return kAudioUnitErr_InvalidPropertyValue;
     for (int j = 0; j < 5; j++)
       request(j, v[j]);
+    NewCustomPresetSet({-1, (__bridge CFStringRef)(name ?: defaultPresetName)});
     ++generation;
+    PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global,
+                    0);
     return noErr;
   }
 };
