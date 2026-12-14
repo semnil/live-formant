@@ -22,6 +22,8 @@ Python 3.11 以降を使い、出力先は新しいディレクトリにしま�
 
 両 OS で、CTest と梱包ツールは試験用ホストを使い、VST3 の音声処理部と制御部が `PClassInfo2.version` で返す版を `Cargo.toml` の版と照合します。
 
+下のコマンドは `build/kits` を使います。CMake に `-DLF_SDK_DIR=<directory>` を指定した場合は、コマンドの末尾に `--kits <directory>` を足して、梱包ツールにも同じディレクトリを指定してください。
+
 ```sh
 python3 scripts/package.py build dist
 ```

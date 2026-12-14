@@ -22,6 +22,8 @@ Use Python 3.11 or later and a fresh output directory. The [packaging tool](../.
 
 On both platforms, CTest and the packaging tool use the test host to compare the `PClassInfo2.version` values for the VST3 processor and controller with `Cargo.toml`.
 
+The command below uses `build/kits`. If you configured CMake with `-DLF_SDK_DIR=<directory>`, pass the same directory to the packaging tool by appending `--kits <directory>`.
+
 ```sh
 python3 scripts/package.py build dist
 ```

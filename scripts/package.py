@@ -80,11 +80,14 @@ def windows_check(bundle, ext):
 
 
 def inventory(root, kits):
-    licenses = {"Live-Formant": ROOT / "LICENSE", "CLAP": kits / "clap/LICENSE",
-                "VST3": kits / "vst3/LICENSE.txt"}
+    licenses = {"CLAP": kits / "clap/LICENSE", "VST3": kits / "vst3/LICENSE.txt"}
     if MAC:
         licenses["AudioUnitSDK"] = kits / "au/LICENSE.txt"
-    else:
+    for source in licenses.values():
+        require(source.is_file(), f"Missing SDK file {source}. "
+                "Pass --kits with the same directory used for -DLF_SDK_DIR.")
+    licenses["Live-Formant"] = ROOT / "LICENSE"
+    if not MAC:
         licenses["Windows-Rust"] = ROOT / "native/Windows-Rust.txt"
     wanted = set()
     for name, source in licenses.items():
@@ -147,6 +150,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("dest", type=Path)
-    parser.add_argument("--kits", type=Path)
+    parser.add_argument("--kits", type=Path,
+                        help="SDK directory used for -DLF_SDK_DIR (default: BUILD/kits)")
     args = parser.parse_args()
-    package(args.build.resolve(), args.dest.resolve(), args.kits or args.build / "kits")
+    try:
+        package(args.build.resolve(), args.dest.resolve(), args.kits or args.build / "kits")
+    except ValueError as error:
+        parser.error(str(error))
