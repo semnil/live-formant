@@ -52,7 +52,14 @@ A local Apple silicon build on macOS 27.2.1 passed the test host's audio, state,
 | Maximum absolute F0 error across 160 cases | 0.00 Hz on the 0.01 Hz grid and 0.0029 Hz by waveform repetition |
 | Settling across 48 changes | Middle pair 25 and 25 ms, median 25 ms, maximum 30 ms |
 
-Of the four cases without improvement, both 225 Hz cases with centers at 320 and 2350 Hz returned the original samples at shifts of −2 and +2 semitones. The other two had higher error at 315 Hz. With centers at 320 and 2350 Hz and a −2 semitone first shift, error rose from 2.944 to 2.975 dB. With centers at 560 and 1150 Hz and a +2 semitone first shift, it rose from 4.273 to 4.936 dB. Listen at the intended pitch and compare at matched loudness before using the effect on air.
+The four `timbre` lines describe the resonator cases that did not improve. Each line summarizes the second half of the signal. `max_abs_applied` gives the largest absolute shift in semitones for each band. `flags` combines the display flags from all blocks in that interval using bitwise OR.
+
+The engine [scales each shift by peak confidence and checks the spacing between the two peaks](signal.md). In these four cases, zero confidence held one or both bands in place. The spacing check made no further adjustment. The [editor](editor.md) indicates limited tracking with “Reduced shift”.
+
+- At 225 Hz with centers at 320 and 2350 Hz, we requested −2 or +2 semitones for the first band and the opposite shift for the second. Both bands stayed at zero (`max_abs_applied=[0, 0]`, `flags=0x6`). Every output sample matched the input.
+- At 315 Hz, only the first band moved by the requested two semitones (`max_abs_applied=[2, 0]`, `flags=0x4`). With the second band fixed, error rose from 2.944 to 2.975 dB for centers at 320 and 2350 Hz (−2 semitones on the first band) and from 4.273 to 4.936 dB for centers at 560 and 1150 Hz (+2 semitones on the first band).
+
+Listen at the intended pitch and compare at matched loudness before using the effect on air.
 
 ---
 
