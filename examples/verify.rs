@@ -1,4 +1,6 @@
 //! Reproduce docs/en/verification.md using the same engine as all three images.
+#[path = "verify/sidebands.rs"]
+mod sidebands;
 use live_formant::engine::{Engine, LFConfig};
 use std::f64::consts::{PI, TAU};
 const R: usize = 48000;
@@ -183,6 +185,7 @@ fn main() {
     assert!((grid(&hann(&detuned), 120.) - 120.25).abs() < 0.02);
     assert!((period(&detuned) - 120.25).abs() < 0.1);
     assert!((period(&source(240., BROAD[0], 0., false)) - 240.).abs() < 0.1);
+    let mut spectrum = sidebands::Spectrum::checked();
     let mut passed = true;
     for cascade in [false, true] {
         let mut worst = [0f64; 2];
@@ -202,9 +205,20 @@ fn main() {
             for centers in profiles {
                 let input = source(f, centers, 0., cascade);
                 let dry = hann(&input);
+                let original = spectrum.measure(&input, f);
                 for s in [-amount, amount] {
                     let target = hann(&source(f, centers, s, cascade));
                     let y = process(&input, s, -s);
+                    let processed = spectrum.measure(&y, f);
+                    println!(
+                        "sidebands cascade={cascade} f0={f} centers={centers:?} shift={s} dry_hz={} dry_peak_db={:.6} dry_total_db={:.6} wet_hz={} wet_peak_db={:.6} wet_total_db={:.6}",
+                        original.frequency(),
+                        original.peak_db,
+                        original.total_db,
+                        processed.frequency(),
+                        processed.peak_db,
+                        processed.total_db
+                    );
                     let wet = hann(&y);
                     let a = error(&dry, &target, f);
                     let b = error(&wet, &target, f);
