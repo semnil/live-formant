@@ -9,12 +9,22 @@ use live_formant::{
 use std::{
     fmt::Write,
     mem::{align_of, offset_of, size_of},
+    path::PathBuf,
     process::Command,
 };
 
 fn main() {
-    let path = std::env::args_os().nth(1).expect("path to lf_abi");
-    let native = Command::new(&path).arg("layout").output().unwrap();
+    let path = PathBuf::from(std::env::args_os().nth(1).expect("path to lf_abi"));
+    let abi = |mode: &str| {
+        let mut command = Command::new(&path);
+        command.arg(mode);
+        // Keep default profiles beside lf_abi and honor the caller's destination.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_none_or(|value| value.is_empty()) {
+            command.env("LLVM_PROFILE_FILE", path.with_file_name("%m-%p.profraw"));
+        }
+        command
+    };
+    let native = abi("layout").output().unwrap();
     assert!(native.status.success());
     let actual = String::from_utf8(native.stdout)
         .unwrap()
@@ -42,7 +52,7 @@ fn main() {
         LFDraw, kind, color, end_color, style, x, y, w, h, r, size, text
     );
     assert_eq!(actual, expected, "C++ and Rust layouts differ");
-    let reordered = Command::new(&path).arg("swapped").output().unwrap();
+    let reordered = abi("swapped").output().unwrap();
     assert!(reordered.status.success());
     let control = String::from_utf8(reordered.stdout)
         .unwrap()
@@ -52,11 +62,5 @@ fn main() {
         control,
         expected.replace("rate=0 max_frames=4", "rate=4 max_frames=0")
     );
-    assert!(
-        Command::new(path)
-            .arg("exercise")
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(abi("exercise").status().unwrap().success());
 }
