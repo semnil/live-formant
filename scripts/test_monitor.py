@@ -2,6 +2,7 @@ from array import array
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from monitor import ROUTES, evaluate, listening, measure, onsets, read, stimulus, write
 
@@ -29,6 +30,21 @@ class Measurement(unittest.TestCase):
         self.assertFalse(evaluate(reports, 64)["within_10_ms"]["engaged"])
         with self.assertRaises(ValueError):
             onsets(signal[:-4800])
+
+    def test_listening_assignment(self):
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            dry, wet = d / "dry.wav", d / "wet.wav"
+            write(dry, 1, [300, -400])
+            write(wet, 1, [-800, 600])
+            for index, processed, original in ((0, "A", "B"), (1, "B", "A")):
+                dest = d / f"pair-{processed}"
+                with patch("monitor.random.SystemRandom.randrange", return_value=index) as draw:
+                    listening(dry, wet, dest)
+                self.assertEqual((dest / "answer.txt").read_text(), f"Processed: {processed}\n")
+                self.assertEqual(list(read(dest / f"{processed}.wav", 1)), [-400, 300])
+                self.assertEqual(list(read(dest / f"{original}.wav", 1)), [300, -400])
+                draw.assert_called_once_with(2)
 
     def test_private_listening_pair(self):
         with TemporaryDirectory() as tmp:
