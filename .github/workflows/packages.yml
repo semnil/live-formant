@@ -1,0 +1,53 @@
+name: Check distribution archives
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64-test
+          - os: windows-2025
+            target: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        timeout-minutes: 4
+        with:
+          python-version: "3.12"
+      - name: Prepare the pinned toolchain and dependencies
+        timeout-minutes: 6
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --no-self-update
+          cargo fetch --locked
+      - name: Fetch verified SDK archives
+        timeout-minutes: 6
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build release images and test host
+        timeout-minutes: 18
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cmake --build build --config Release --parallel 2
+      - name: Load every module from the extracted archive
+        timeout-minutes: 5
+        run: python -B scripts/package.py build dist
+      - name: Keep the tested archive and its digest together
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

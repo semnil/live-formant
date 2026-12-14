@@ -484,8 +484,8 @@ bool DeinitModule() { return true; }
 BEGIN_FACTORY_DEF("semnil", "https://github.com/semnil/live-formant", "")
 DEF_CLASS2(INLINE_UID_FROM_FUID(processorID), PClassInfo::kManyInstances,
            kVstAudioEffectClass, "Live Formant", Vst::kDistributable,
-           "Fx|Filter", "0.1.0", kVstVersionString, Processor::create)
+           "Fx|Filter", LF_VERSION, kVstVersionString, Processor::create)
 DEF_CLASS2(INLINE_UID_FROM_FUID(controllerID), PClassInfo::kManyInstances,
            kVstComponentControllerClass, "Live Formant Controller", 0, "",
-           "0.1.0", kVstVersionString, Controller::create)
+           LF_VERSION, kVstVersionString, Controller::create)
 END_FACTORY

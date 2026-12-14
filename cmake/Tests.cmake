@@ -15,7 +15,7 @@ endif()
 
 add_executable(lf_host tests/host.cpp "${vst}/public.sdk/source/common/memorystream.cpp")
 target_include_directories(lf_host PRIVATE "${clap}/include" "${vst}")
-target_compile_definitions(lf_host PRIVATE RELEASE=1)
+target_compile_definitions(lf_host PRIVATE RELEASE=1 LF_MANIFEST_VERSION="${PROJECT_VERSION}")
 target_link_libraries(lf_host PRIVATE sdk_hosting ${platform})
 if(APPLE)
   set_source_files_properties(tests/host.cpp PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")

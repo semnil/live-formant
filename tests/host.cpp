@@ -887,6 +887,23 @@ public:
   uint32 PLUGIN_API addRef() override { return 1; }
   uint32 PLUGIN_API release() override { return 1; }
 };
+
+void checkVstVersions(IPluginFactory *factory, const char *expected) {
+  FUnknownPtr<IPluginFactory2> details(factory);
+  CHECK(details);
+  for (int index = 0; index < factory->countClasses(); ++index) {
+    PClassInfo2 info{};
+    CHECK(details->getClassInfo2(index, &info) == kResultOk);
+    if (std::strncmp(info.version, expected, sizeof(info.version)) != 0) {
+      std::fprintf(
+          stderr,
+          "VST3 class %d reports '%.*s', expected '%s' from Cargo.toml\n",
+          index, int(sizeof(info.version)), info.version, expected);
+      ++failures;
+    }
+  }
+}
+
 // Deliver exchange blocks on the test's main thread, in submission order.
 class ExchangeHost final : public HostApplication, public IDataExchangeHandler {
   LFDisplay data{};
@@ -1026,6 +1043,7 @@ void testVst(Module &m) {
   auto f = reinterpret_cast<IPluginFactory *(PLUGIN_API *)()>(
       m.symbol("GetPluginFactory"))();
   CHECK(f && f->countClasses() == 2);
+  checkVstVersions(f, LF_MANIFEST_VERSION);
   PClassInfo info{};
   CHECK(f->getClassInfo(0, &info) == kResultOk);
   ExchangeHost host;
@@ -1769,8 +1787,12 @@ int main(int argc, char **argv) {
     std::string format = argv[1];
     if (format == "clap")
       testClap(m);
-    else if (format == "vst3")
+    else if (format == "vst3") {
+      // Packaging passes the current Cargo.toml version to catch stale builds.
+      if (argc > 3)
+        CHECK(std::strcmp(argv[3], LF_MANIFEST_VERSION) == 0);
       testVst(m);
+    }
 #ifdef __APPLE__
     else if (format == "component")
       testAU(m);

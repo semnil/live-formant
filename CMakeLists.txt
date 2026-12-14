@@ -2,7 +2,18 @@ cmake_minimum_required(VERSION 3.25)
 if(APPLE OR CMAKE_HOST_APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS")
 endif()
-project(LiveFormant VERSION 0.1.0 LANGUAGES C CXX)
+execute_process(COMMAND cargo metadata --format-version 1 --no-deps --locked --offline
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE metadata COMMAND_ERROR_IS_FATAL ANY)
+string(JSON version GET "${metadata}" packages 0 version)
+if(NOT version MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+  message(FATAL_ERROR "Expected a numeric major.minor.patch version")
+endif()
+project(LiveFormant VERSION "${version}" LANGUAGES C CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Cargo.toml)
+if(PROJECT_VERSION_MAJOR GREATER 65535 OR PROJECT_VERSION_MINOR GREATER 255 OR PROJECT_VERSION_PATCH GREATER 255)
+  message(FATAL_ERROR "Version does not fit the Audio Component version field")
+endif()
+math(EXPR component_version "(${PROJECT_VERSION_MAJOR} << 16) | (${PROJECT_VERSION_MINOR} << 8) | ${PROJECT_VERSION_PATCH}")
 if(APPLE)
   enable_language(OBJCXX)
 endif()
@@ -86,7 +97,7 @@ function(package target ext binary)
       <key>type</key><string>aufx</string>
       <key>subtype</key><string>LvFm</string>
       <key>factoryFunction</key><string>LiveFormantFactory</string>
-      <key>version</key><integer>256</integer>
+      <key>version</key><integer>${component_version}</integer>
       <key>sandboxSafe</key><true/></dict></array>")
     endif()
     configure_file(cmake/Info.plist.in "${CMAKE_BINARY_DIR}/${ext}.plist" @ONLY)
@@ -111,7 +122,7 @@ package(live_clap clap "${cargo}-clap/${arch}/release/${clap_lib}")
 
 add_library(live_vst MODULE native/vst.cpp "${vst}/public.sdk/source/main/${entry}.cpp" ${editor})
 add_dependencies(live_vst engine)
-target_compile_definitions(live_vst PRIVATE LFPanel=LFVstPanel LFItem=LFVstItem RELEASE=1)
+target_compile_definitions(live_vst PRIVATE LFPanel=LFVstPanel LFItem=LFVstItem RELEASE=1 LF_VERSION="${PROJECT_VERSION}")
 target_include_directories(live_vst PRIVATE "${vst}")
 target_link_libraries(live_vst PRIVATE sdk "${core_lib}" ${platform})
 if(APPLE)
