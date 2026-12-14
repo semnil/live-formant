@@ -1,10 +1,31 @@
 #!/bin/bash
 # Run only in an ephemeral GitHub-hosted VM. The test path uses no credentials.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${LF_RUNNER_ENV:-}" == github-hosted ]]
-[[ "${RUNNER_OS:-}" == macOS && "$(uname -m)" == arm64 ]]
-mode=${1:?Specify test or sign}
-[[ "$mode" == test || "$mode" == sign ]]
+
+release_error() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+[[ "${GITHUB_ACTIONS:-}" == true && "${LF_RUNNER_ENV:-}" == github-hosted ]] ||
+  release_error "This script runs only on GitHub-hosted runners."
+[[ "${RUNNER_OS:-}" == macOS && "$(uname -m)" == arm64 ]] ||
+  release_error "This script requires macOS on Apple silicon (arm64)."
+mode=${1:-}
+[[ "$mode" == test || "$mode" == sign ]] ||
+  release_error "Specify test or sign as the release mode."
+
+if [[ "$mode" == sign ]]; then
+  [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] ||
+    release_error "Signing requires a manual workflow_dispatch run."
+  [[ "${GITHUB_REF:-}" == refs/heads/main ]] ||
+    release_error "Signing requires the main branch (refs/heads/main)."
+  [[ "${GITHUB_REPOSITORY:-}" == semnil/live-formant ]] ||
+    release_error "Signing is restricted to the semnil/live-formant repository."
+  [[ "${CREATE_DRAFT:-}" == true ]] ||
+    release_error "Signing requires CREATE_DRAFT=true."
+fi
+
 version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
 dmg="$PWD/release/Live-Formant-$version-macos-arm64.dmg"
 [[ ! -e "$dmg" ]]
@@ -21,8 +42,6 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$mode" == sign ]]; then
-  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
-  [[ "$GITHUB_REPOSITORY" == semnil/live-formant && "$CREATE_DRAFT" == true ]]
   : "${MACOS_SIGNING_CERT:?Missing signing archive}"
   : "${MACOS_SIGNING_CERT_PASSWORD:?Missing signing archive password}"
   : "${MACOS_NOTARIZATION_USERNAME:?Missing Apple account}"
