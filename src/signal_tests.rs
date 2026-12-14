@@ -114,6 +114,55 @@ fn audio_response() {
 }
 
 #[test]
+fn resonance_bandwidth() {
+    for rate in RATES.map(f64::from) {
+        for (band, center, width) in [(0, 600., 150.), (1, 1800., 190.)] {
+            let expected = (-PI * width / rate).exp();
+            for destination in [center - 100., center + 100.] {
+                let section = Section::resonance(rate, band, center, destination);
+                let radius = pole_radius(section);
+                assert!(
+                    (radius - expected).abs() < 1e-12,
+                    "band {band} at {rate} Hz: radius {radius}, expected {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bell_bandwidth() {
+    // At 600 Hz, the two points at half the peak gain in dB measured
+    // 209.729–209.943 Hz apart across all rates and both boosts and cuts.
+    // Allow 0.30 Hz for the observed 0.272 Hz maximum deviation (rounded up).
+    // 24 bisections constrain each edge to a bracket narrower than 0.00004 Hz.
+    let center = 600.;
+    for rate in RATES.map(f64::from) {
+        for gain in [-9., -3., 3., 9.] {
+            let h = impulse(Section::bell(rate, center, gain));
+            let edge = |mut outside: f64| {
+                let mut inside = center;
+                for _ in 0..24 {
+                    let hz = (outside + inside) / 2.;
+                    let db = 20. * magnitude(&h, rate, hz).log10();
+                    if db / gain > 0.5 {
+                        inside = hz;
+                    } else {
+                        outside = hz;
+                    }
+                }
+                (outside + inside) / 2.
+            };
+            let width = edge(2. * center) - edge(0.);
+            assert!(
+                (width - 210.).abs() <= 0.30,
+                "bell at {rate} Hz, {gain} dB: width {width} Hz"
+            );
+        }
+    }
+}
+
+#[test]
 fn smoothing_with_a_fixed_observation() {
     for rate in RATES {
         let mut t = Tracker::new(rate, 1).unwrap();

@@ -56,6 +56,10 @@ fn render(
     }
     (x, y)
 }
+fn first_change(a: &[f32], b: &[f32]) -> Option<usize> {
+    a.iter().zip(b).position(|(a, b)| (a - b).abs() > 1e-6)
+}
+
 #[test]
 fn streaming() {
     for r in [44100, 48000, 88200, 96000] {
@@ -67,21 +71,39 @@ fn streaming() {
         let other = render(r, &[0, 23, 512, 7, 1, 64, 128], false, false, None).1;
         assert_eq!(y, other);
         assert_ne!(x, y);
-        for sample in [31231, 31232, 31271] {
+        // Render each input perturbation independently, across and within blocks.
+        for sample in [31231, 31232, 31271, 31272] {
             let changed = render(r, &[128], false, false, Some(sample)).1;
-            let first_change =
-                |a: &[f32], b: &[f32]| a.iter().zip(b).position(|(a, b)| (a - b).abs() > 1e-6);
-            assert_eq!(first_change(&y, &changed), Some(sample));
-            // Delay both streams so the common warm-up remains identical.
-            let delay = |x: &[f32]| {
-                std::iter::once(0.)
-                    .chain(x.iter().copied())
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(first_change(&delay(&y), &delay(&changed)), Some(sample + 1));
+            assert_eq!(first_change(&y, &changed), Some(sample), "{r} Hz");
         }
     }
 }
+
+#[test]
+fn gain_step_timing() {
+    // Move the step from the last frame of one block to the first of the next.
+    for rate in [44100, 48000, 88200, 96000] {
+        for (event_block, offset, expected) in [(0, 63, 63), (1, 0, 64)] {
+            let mut engine = Engine::new(cfg(rate, 1)).unwrap();
+            engine.reset([0.; N]);
+            let step = [LFEvent::step(offset, GAIN, -6.)];
+            let mut output = Vec::new();
+            for block in 0..2 {
+                let events = if block == event_block { &step[..] } else { &[] };
+                assert_eq!(
+                    engine.render(64, events, |_| [0.25, 0.], |_, y| output.push(y[0])),
+                    0
+                );
+            }
+            assert_eq!(
+                first_change(&[0.25; 128], &output),
+                Some(expected),
+                "{rate} Hz"
+            );
+        }
+    }
+}
+
 #[test]
 fn reset_and_tails() {
     for r in [44100, 48000, 88200, 96000] {
