@@ -16,6 +16,14 @@ ctest --test-dir build -C Release --output-on-failure -j 1
 
 [開発キットの定義](../../cmake/Kits.cmake)で VST3 SDK 3.8.1、AudioUnitSDK 1.4.0、CLAP 1.2.11 のコミットと、ダウンロードしたファイルを照合するハッシュ値を固定しています。CMake は `build/kits` に展開します。同じ配置で展開済みのものを使うときは `-DLF_SDK_DIR=<directory>` で場所を指定します。版を変えたときは新しいディレクトリを使ってください。Rust の依存関係は [Cargo.lock](../../Cargo.lock) で固定しています。macOS で bindgen-cli 0.72.1 と cbindgen 0.29.2 が使える場合は、`sh scripts/check-bindings.sh` で接続部を再生成し、リポジトリ内のファイルと照合できます。
 
+## 配布用ファイルを検査する
+
+Python 3.11 以降を使い、出力先は新しいディレクトリにします。[梱包ツール](../../scripts/package.py)は各ライセンス文書をビルドに使った原本と照合し、ファイル一覧を検査して、展開したコピーから各プラグインを読み込みます。両 OS で CPU の種類、依存先、ホストが呼び出す入口を検査し、macOS では登録情報と署名も調べます。各形式の版は Cargo.toml から取得します。[自動試験](../../.github/workflows/packages.yml)では各 ZIP と照合用の SHA-256 を7日間保存します。Apple シリコン用 ZIP は試験用のアドホック署名付きです。Windows x64 用 ZIP には Authenticode 署名がありません。
+
+```sh
+python3 scripts/package.py build dist
+```
+
 ## 使う形式を1つ選ぶ
 
 ホストを終了してから、そのホストに合う形式を1つコピーします。macOS では下のフォルダにバンドルを丸ごとコピーします。フォルダがなければ作ります。Windows ではホストが検索するプラグイン用フォルダに VST3 バンドルか CLAP ファイルをコピーします。同梱のライセンス文書も保管してください。手元で作る macOS 版にはローカル用の署名を付けます。Apple の公証は受けていません。

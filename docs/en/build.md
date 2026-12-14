@@ -16,6 +16,14 @@ ctest --test-dir build -C Release --output-on-failure -j 1
 
 [Kit definitions](../../cmake/Kits.cmake) pin the VST3 SDK 3.8.1, AudioUnitSDK 1.4.0 and CLAP 1.2.11 by commit and archive digest. CMake populates `build/kits`. To use an existing unpacked set, supply `-DLF_SDK_DIR=<directory>` with the same layout. Use a fresh directory after changing revisions. [Cargo.lock](../../Cargo.lock) pins the Rust dependency versions. On macOS, maintainers with bindgen-cli 0.72.1 and cbindgen 0.29.2 can run `sh scripts/check-bindings.sh` to compare the generated interfaces with the checked-in ones.
 
+## Verify a distribution archive
+
+Use Python 3.11 or later and a fresh output directory. The [packaging tool](../../scripts/package.py) compares each notice with the source used for the build, checks the file list and reopens every plug-in from an extracted copy. It inspects architecture, dependencies and entry points on each platform, plus macOS registration and signatures. Cargo.toml supplies the version for every format. The [archive workflow](../../.github/workflows/packages.yml) keeps each ZIP and its SHA-256 checksum for seven days. The Apple silicon ZIP has an ad hoc signature for tests. The Windows x64 ZIP has no Authenticode signature.
+
+```sh
+python3 scripts/package.py build dist
+```
+
 ## Load one format
 
 Close the host before copying. Pick one format that the host supports. On macOS copy the whole bundle into the matching user directory. Create the directory if absent. On Windows copy the VST3 bundle or CLAP file to a matching plug-in directory that the host scans. Keep the supplied license notices. Local macOS builds use an ad hoc signature and have no notarization ticket.
