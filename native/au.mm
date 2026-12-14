@@ -14,6 +14,7 @@ struct Telemetry {
   UInt32 state;
   UInt32 generation, reset, rejected;
 };
+NSString *const defaultPresetName = @"Untitled";
 constexpr auto bypass = kAudioUnitProperty_BypassEffect;
 constexpr auto cocoa = kAudioUnitProperty_CocoaUI;
 constexpr auto invalid = kAudioUnitErr_InvalidParameter;
@@ -403,7 +404,7 @@ public:
       @"type" : @(uint32_t('aufx')),
       @"subtype" : @(uint32_t('LvFm')),
       @"manufacturer" : @(uint32_t('Smnl')),
-      @"name" : name ?: @"Live Formant",
+      @"name" : name ?: defaultPresetName,
       @"data" : [NSData dataWithBytes:bytes.data() length:bytes.size()]
     });
     return noErr;
@@ -434,7 +435,7 @@ public:
       return kAudioUnitErr_InvalidPropertyValue;
     for (int j = 0; j < 5; j++)
       request(j, v[j]);
-    NewCustomPresetSet({-1, (__bridge CFStringRef)(name ?: @"Live Formant")});
+    NewCustomPresetSet({-1, (__bridge CFStringRef)(name ?: defaultPresetName)});
     ++generation;
     PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global,
                     0);

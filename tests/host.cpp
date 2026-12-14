@@ -760,6 +760,8 @@ void testAU(Module &m) {
                                 &size));
     return CFBridgingRelease(data);
   };
+  NSString *initialName = saveState()[@"name"];
+  CHECK([initialName isEqualToString:@"Untitled"]);
   AudioStreamBasicDescription fmt{32000.,
                                   kAudioFormatLinearPCM,
                                   UInt32(kAudioFormatFlagsNativeFloatPacked) |
@@ -886,6 +888,12 @@ void testAU(Module &m) {
   CHECK([PresetChanges::currentName(au) isEqualToString:@"Voice A"]);
   CHECK(!AudioUnitGetParameter(au, 103, 0, 0, &level) && level == -6);
 
+  changes.count = 0;
+  [modified removeObjectForKey:@"name"];
+  CHECK(!restoreState(modified));
+  EXPECT(changes.count == 1 && [changes.name isEqualToString:initialName]);
+  EXPECT([PresetChanges::currentName(au) isEqualToString:initialName]);
+  EXPECT([saveState()[@"name"] isEqualToString:initialName]);
   CHECK(!AudioUnitRemovePropertyListenerWithUserData(
       au, kAudioUnitProperty_PresentPreset, listener, &changes));
   AudioTimeStamp time{};
