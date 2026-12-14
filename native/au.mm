@@ -436,6 +436,8 @@ public:
       request(j, v[j]);
     NewCustomPresetSet({-1, (__bridge CFStringRef)(name ?: @"Live Formant")});
     ++generation;
+    PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global,
+                    0);
     return noErr;
   }
 };
