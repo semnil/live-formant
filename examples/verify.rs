@@ -38,7 +38,22 @@ fn source(f: f64, [a, b]: [f64; 2], s: f64, cascade: bool) -> Vec<f32> {
     }
     x.into_iter().map(|v| v as f32).collect()
 }
-fn process(x: &[f32], a: f64, b: f64) -> Vec<f32> {
+
+struct Rendered {
+    samples: Vec<f32>,
+    max_abs_applied: [f64; 2],
+    flags: u32,
+}
+
+impl std::ops::Deref for Rendered {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        &self.samples
+    }
+}
+
+fn process(x: &[f32], a: f64, b: f64) -> Rendered {
     let mut e = Engine::new(LFConfig {
         channels: 1,
         rate: R as u32,
@@ -47,17 +62,28 @@ fn process(x: &[f32], a: f64, b: f64) -> Vec<f32> {
     })
     .unwrap();
     e.reset([a, b, 0., 0., 0.]);
-    let mut y = Vec::with_capacity(x.len());
+    let mut y = Rendered {
+        samples: Vec::with_capacity(x.len()),
+        max_abs_applied: [0.; 2],
+        flags: 0,
+    };
     for block in x.chunks(64) {
         assert_eq!(
             e.render(
                 block.len() as u32,
                 &[],
                 |i| [block[i], 0.],
-                |_, z| y.push(z[0])
+                |_, z| y.samples.push(z[0])
             ),
             0
         );
+        // Read each block ending in the same half of the signal used by hann().
+        if y.len() > H {
+            for (peak, shift) in y.max_abs_applied.iter_mut().zip(e.display.applied) {
+                *peak = peak.max(shift.abs());
+            }
+            y.flags |= e.display.flags;
+        }
     }
     y
 }
@@ -173,10 +199,10 @@ fn settling() {
 }
 fn main() {
     let control = source(120., BROAD[0], 0., false);
-    assert_eq!(control, process(&control, 0., 0.));
+    assert_eq!(control, process(&control, 0., 0.).samples);
     for (a, b) in [(3., 0.), (0., -3.)] {
         let y = process(&control, a, b);
-        assert_ne!(control, y);
+        assert_ne!(control, y.samples);
         assert!((period(&y) - 120.).abs() < 0.1)
     }
     let detuned = source(120.25, BROAD[0], 0., false);
@@ -188,6 +214,8 @@ fn main() {
         let mut worst = [0f64; 2];
         let mut cases = 0;
         let mut wins = 0;
+        let mut ties = 0;
+        let mut worse = 0;
         let (mut before, mut after) = (0., 0.);
         let mut high = (0, 0);
         let (freq, profiles, amount) = if cascade {
@@ -216,7 +244,19 @@ fn main() {
                         )
                     }
                     cases += 1;
-                    wins += i32::from(b < a);
+                    assert!(a.is_finite() && b.is_finite());
+                    if b < a {
+                        wins += 1;
+                    } else {
+                        ties += i32::from(b == a);
+                        worse += i32::from(b > a);
+                        println!(
+                            "timbre f={f} centers={centers:?} shift={s} dry_db={a:.6} wet_db={b:.6} identical_samples={} max_abs_applied={:.6?} flags={:#x}",
+                            input == y.samples,
+                            y.max_abs_applied,
+                            y.flags
+                        );
+                    }
                     before += a;
                     after += b;
                     if f >= 225. {
@@ -226,8 +266,9 @@ fn main() {
                 }
             }
         }
+        assert_eq!(wins + ties + worse, cases);
         println!(
-            "cascade={cascade} improvement={wins}/{cases} mean_db={:.4}->{:.4} high={}/{} max_grid_hz={:.4} max_period_hz={:.4}",
+            "cascade={cascade} improvement={wins}/{cases} equal_error={ties} higher_error={worse} mean_db={:.4}->{:.4} high={}/{} max_grid_hz={:.4} max_period_hz={:.4}",
             before / cases as f64,
             after / cases as f64,
             high.0,
