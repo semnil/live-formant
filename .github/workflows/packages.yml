@@ -39,6 +39,14 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
         run: cmake --build build --config Release --parallel 2
+      - name: Test the recovery checker
+        timeout-minutes: 1
+        run: python -B scripts/test_check_rebuild.py
+      - name: Check recovery before packaging
+        timeout-minutes: 5
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: python -B scripts/check_rebuild.py build
       - name: Load every module from the extracted archive
         timeout-minutes: 5
         run: python -B scripts/package.py build dist

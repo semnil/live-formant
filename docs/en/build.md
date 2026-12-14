@@ -24,6 +24,15 @@ Use Python 3.11 or later and a fresh output directory. The [packaging tool](../.
 
 On both platforms, CTest and the packaging tool use the test host to compare the `PClassInfo2.version` values for the VST3 processor and controller with `Cargo.toml`.
 
+Before packaging, the [recovery check](../../scripts/check_rebuild.py) moves `build/plugins` aside and rebuilds it. Every relative path and SHA-256 digest must match the first build. Another build must preserve the contents and modification times. On macOS it must also skip `codesign`. The check then replaces the AUv2 `Info.plist` and VST3 `_CodeSignature/CodeResources` on macOS with backdated files of different contents. A rebuild must restore all original digests. The packaging tool checks the rebuilt files.
+
+To repeat the archive workflow locally, run the [checker tests](../../scripts/test_check_rebuild.py) and the recovery check after building.
+
+```sh
+python3 -B scripts/test_check_rebuild.py
+python3 -B scripts/check_rebuild.py build
+```
+
 The command below uses `build/kits`. If you configured CMake with `-DLF_SDK_DIR=<directory>`, pass the same directory to the packaging tool by appending `--kits <directory>`.
 
 ```sh
