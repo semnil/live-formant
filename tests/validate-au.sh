@@ -14,6 +14,9 @@ for attempt in {1..30}; do
   if auval -s aufx | grep -E 'LvFm[[:space:]]+Smnl'; then
     auval -v aufx LvFm Smnl | tee "$RUNNER_TEMP/auval.log"
     grep -F 'AU VALIDATION SUCCEEDED' "$RUNNER_TEMP/auval.log"
+    if grep -E 'Preset name is not retained|PARAMETER SHOULD PUBLISH NAME AS CFString' "$RUNNER_TEMP/auval.log"; then
+      exit 1
+    fi
     exit 0
   fi
   sleep 1

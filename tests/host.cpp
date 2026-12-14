@@ -812,17 +812,56 @@ void testAU(Module &m) {
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_Latency, 0, 0, &latency,
                               &size) &&
         latency == 0);
+  for (UInt32 id = 100; id <= 104; ++id) {
+    AudioUnitParameterInfo info{};
+    size = sizeof(info);
+    CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ParameterInfo, 0, id,
+                                &info, &size));
+    CHECK((info.flags & kAudioUnitParameterFlag_HasCFNameString) &&
+          info.cfNameString && CFStringGetLength(info.cfNameString));
+    CHECK([(__bridge NSString *)info.cfNameString
+        isEqualToString:[NSString stringWithUTF8String:info.name]]);
+    if (info.flags & kAudioUnitParameterFlag_CFNameRelease)
+      CFRelease(info.cfNameString);
+  }
+  AUPreset custom{-1, CFSTR("Voice A")};
+  CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &custom, sizeof(custom)));
   CFPropertyListRef data = nullptr;
   size = sizeof(data);
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
                               &size));
   NSDictionary *dict = (__bridge NSDictionary *)data;
+  CHECK([dict[@"name"] isEqualToString:@"Voice A"]);
+  custom.presetName = CFSTR("Voice B");
+  CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &custom, sizeof(custom)));
   CHECK([dict[@"type"] unsignedIntValue] == 'aufx' &&
         [dict[@"data"] length] == 68);
   CHECK(!AudioUnitSetParameter(au, 103, 0, 0, 0., 0));
+  NSMutableDictionary *invalidState = [dict mutableCopy];
+  invalidState[@"name"] = @42;
+  CFPropertyListRef malformed = (__bridge CFPropertyListRef)invalidState;
+  CHECK(AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &malformed,
+                             size) == kAudioUnitErr_InvalidPropertyValue);
+  AUPreset unchanged{};
+  UInt32 presetSize = sizeof(unchanged);
+  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &unchanged, &presetSize));
+  CHECK(unchanged.presetName &&
+        CFEqual(unchanged.presetName, CFSTR("Voice B")));
+  CFRelease(unchanged.presetName);
+  AudioUnitParameterValue prior = -1;
+  CHECK(!AudioUnitGetParameter(au, 103, 0, 0, &prior) && prior == 0);
   CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
                               size));
   CFRelease(data);
+  AUPreset recalled{};
+  size = sizeof(recalled);
+  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_PresentPreset, 0, 0,
+                              &recalled, &size));
+  CHECK(recalled.presetName && CFEqual(recalled.presetName, CFSTR("Voice A")));
+  CFRelease(recalled.presetName);
   AudioTimeStamp time{};
   time.mFlags = kAudioTimeStampSampleTimeValid;
   auto render = [&](int i) {
