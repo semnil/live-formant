@@ -1,0 +1,22 @@
+#!/bin/bash
+# Run only in a fresh GitHub-hosted macOS VM. Leave disposal to the runner.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${LF_RUNNER_ENV:-}" == github-hosted ]]
+[[ "${RUNNER_OS:-}" == macOS && "$(uname -m)" == arm64 ]]
+source_bundle="$1/Live Formant.component"
+destination="$HOME/Library/Audio/Plug-Ins/Components/Live Formant.component"
+codesign --verify --strict "$source_bundle"
+[[ ! -e "$destination" && ! -L "$destination" ]]
+mkdir -p "$(dirname "$destination")"
+ditto "$source_bundle" "$destination"
+cmp "$source_bundle/Contents/MacOS/Live Formant" "$destination/Contents/MacOS/Live Formant"
+for attempt in {1..30}; do
+  if auval -s aufx | grep -E 'LvFm[[:space:]]+Smnl'; then
+    auval -v aufx LvFm Smnl | tee "$RUNNER_TEMP/auval.log"
+    grep -F 'AU VALIDATION SUCCEEDED' "$RUNNER_TEMP/auval.log"
+    exit 0
+  fi
+  sleep 1
+done
+echo "Live Formant was not registered in the test VM" >&2
+exit 1
