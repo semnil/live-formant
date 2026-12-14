@@ -24,6 +24,15 @@ Use Python 3.11 or later and a fresh output directory. The [packaging tool](../.
 python3 scripts/package.py build dist
 ```
 
+## Prepare a draft release
+
+Use [Prepare a draft release](../../.github/workflows/release.yml) on `main`. Enter the exact tag for the version in `Cargo.toml`, for example `v0.1.0`. Leave `create_draft` off for a rehearsal. The selected commit must still be the tip of `main`, with successful push runs for the build, memory, measurement and archive workflows and no existing tag or release for that version. Pull requests that change the release scripts run a rehearsal with generated test inputs and freshly built archives.
+
+1. The rehearsal checks the two archives, builds a disk image on a disposable Mac, mounts it read-only, compares files and verifies the bundle signatures. It has no signing credentials and creates no release.
+2. For a signed run, provide repository secrets `MACOS_SIGNING_CERT` (Base64 Developer ID Application PKCS#12), `MACOS_SIGNING_CERT_PASSWORD`, `MACOS_NOTARIZATION_USERNAME`, `MACOS_NOTARIZATION_PASSWORD` (app-specific) and `MACOS_NOTARIZATION_TEAM_ID`. Use GitHub's secret settings. Keep credentials out of issues, logs and the repository. Require one matching signing identity.
+3. Enable `create_draft` only to prepare a real draft. The [Mac script](../../scripts/release-mac.sh) signs all three bundles and the disk image, waits for Apple to accept the image, staples the ticket and checks the mounted copy. The [draft script](../../scripts/release.py) rechecks the revision, uploads the DMG, Windows ZIP and `SHA256SUMS`, then verifies the draft status, commit and remote hashes. Windows has no Authenticode signature.
+4. A failure during upload can leave a partial draft. Inspect it before retrying. The workflow never publishes a release or replaces an existing one. Review the three assets, release notes and [live measurements](verification.md) before manual publication.
+
 ## Load one format
 
 Close the host before copying. Pick one format that the host supports. On macOS copy the whole bundle into the matching user directory. Create the directory if absent. On Windows copy the VST3 bundle or CLAP file to a matching plug-in directory that the host scans. Keep the supplied license notices. Local macOS builds use an ad hoc signature and have no notarization ticket.
