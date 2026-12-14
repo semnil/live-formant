@@ -14,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def output(*args, **kwargs):
-    return subprocess.check_output(args, text=True, cwd=ROOT, **kwargs).strip()
+    result = subprocess.run(args, text=True, cwd=ROOT, capture_output=True, **kwargs)
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    result.check_returncode()
+    if "functions have mismatched data" in result.stderr:
+        raise ValueError(f"Coverage map does not match {args[0]}")
+    return result.stdout.strip()
 
 
 def collect(lines, work, command, binary, *, rust):
@@ -56,7 +62,8 @@ def collect(lines, work, command, binary, *, rust):
 
 def measure(build, work, llvm):
     lines = {}
-    env = dict(os.environ, RUSTFLAGS="-C instrument-coverage",
+    # Thin LTO can discard a function's counters while retaining its coverage map.
+    env = dict(os.environ, RUSTFLAGS="-C instrument-coverage", CARGO_PROFILE_RELEASE_LTO="off",
                LLVM_PROFILE_FILE=str(work / "compiler-%p.profraw"))
     for mode in (["test", "--tests", "--no-run"], ["build", "--example", "verify"]):
         messages = output("cargo", *mode, "--locked", "--offline", "--release", "-j", "2",

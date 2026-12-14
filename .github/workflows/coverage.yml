@@ -23,7 +23,7 @@ jobs:
           cargo fetch --locked
       - name: Configure a separate instrumented build and fetch SDKs
         timeout-minutes: 6
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLF_COVERAGE=ON
+        run: cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DLF_COVERAGE=ON
       - name: Build the instrumented plug-ins and test host
         timeout-minutes: 18
         env:
