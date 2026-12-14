@@ -28,6 +28,15 @@ Python 3.11 以降を使い、出力先は新しいディレクトリにしま�
 python3 scripts/package.py build dist
 ```
 
+## リリースの下書きを作る
+
+`main` で [Prepare a draft release](../../.github/workflows/release.yml) を選び、`Cargo.toml` の版に対応するタグ（例 `v0.1.0`）を入力します。予行では `create_draft` をオフにします。選んだコミットが `main` の先頭で、ビルド、メモリ、測定、配布物の各試験が push 時に成功し、同じ版のタグやリリースがないことが条件です。配布処理のスクリプトを変更する PR では、試験用データと新しくビルドした配布物で予行します。
+
+1. 予行では2つの配布物を照合します。使い捨ての Mac 環境でディスクイメージを作り、読み取り専用で開き、ファイルと署名を確認します。署名用の認証情報は使わず、リリースは作りません。
+2. 本番では GitHub のリポジトリのシークレットに `MACOS_SIGNING_CERT`（Developer ID Application の PKCS#12 を Base64 に変換したもの）、`MACOS_SIGNING_CERT_PASSWORD`、`MACOS_NOTARIZATION_USERNAME`、`MACOS_NOTARIZATION_PASSWORD`（アプリ用パスワード）、`MACOS_NOTARIZATION_TEAM_ID` を登録します。認証情報は Issue、ログ、リポジトリ内のファイルに書きません。チームに合う署名用の証明書と鍵が1組だけ必要です。
+3. 実際に下書きを作る場合だけ `create_draft` をオンにします。[Mac 用の処理](../../scripts/release-mac.sh)は3つのプラグインとディスクイメージに署名し、Apple の公証が通った後で証明を添付し、開いたコピーを検査します。[下書き用の処理](../../scripts/release.py)はコミットを再確認し、DMG、Windows 用 ZIP、`SHA256SUMS` を添付して、下書きの状態、対象コミット、添付後のハッシュ値を照合します。Windows 用には Authenticode 署名がありません。
+4. 添付中に失敗した場合は一部のファイルだけを含む下書きが残る場合があります。再試行の前に状態を確認します。自動公開や既存リリースの置き換えは行いません。手動で公開する前に3つの添付、説明文、[ライブ配信の測定結果](verification.md)を確認します。
+
 ## 使う形式を1つ選ぶ
 
 ホストを終了してから、そのホストに合う形式を1つコピーします。macOS では下のフォルダにバンドルを丸ごとコピーします。フォルダがなければ作ります。Windows ではホストが検索するプラグイン用フォルダに VST3 バンドルか CLAP ファイルをコピーします。同梱のライセンス文書も保管してください。手元で作る macOS 版にはローカル用の署名を付けます。Apple の公証は受けていません。
