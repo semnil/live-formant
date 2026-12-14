@@ -1,3 +1,18 @@
+option(LF_EXTERNAL_HOSTS "Run external checks on disposable CI machines" OFF)
+if(LF_EXTERNAL_HOSTS)
+  find_package(Python3 3.12 EXACT REQUIRED COMPONENTS Interpreter)
+  add_test(NAME session COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/host_session.py"
+           "${out}/Live Formant.vst3")
+  set_tests_properties(session PROPERTIES TIMEOUT 150 ENVIRONMENT "OPENBLAS_NUM_THREADS=1")
+  add_test(NAME clap_validator COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/validate_clap.py"
+           "${out}/Live Formant.clap")
+  set_tests_properties(clap_validator PROPERTIES TIMEOUT 310)
+  if(APPLE)
+    add_test(NAME auval COMMAND bash "${PROJECT_SOURCE_DIR}/tests/validate-au.sh" "${out}")
+    set_tests_properties(auval PROPERTIES TIMEOUT 240)
+  endif()
+endif()
+
 add_executable(lf_host tests/host.cpp "${vst}/public.sdk/source/common/memorystream.cpp")
 target_include_directories(lf_host PRIVATE "${clap}/include" "${vst}")
 target_compile_definitions(lf_host PRIVATE RELEASE=1)

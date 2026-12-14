@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +31,22 @@ jobs:
         run: cargo test --locked --offline --release -j 2 -- --test-threads=2
       - name: Measure synthetic inputs
         run: cargo run --release --locked --offline -j 2 --example verify
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        timeout-minutes: 4
+        with:
+          python-version: "3.12"
+      - name: Install pinned host wheels
+        timeout-minutes: 5
+        run: >-
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r tests/host-requirements.txt
+      - name: Identify hosted runners for the AU validation guard
+        if: runner.os == 'macOS'
+        env:
+          LF_RUNNER_ENV: ${{ runner.environment }}
+        run: echo "LF_RUNNER_ENV=$LF_RUNNER_ENV" >> "$GITHUB_ENV"
       - name: Configure and fetch SDKs
         timeout-minutes: 6
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLF_EXTERNAL_HOSTS=ON
       - name: Build packaged effects and local test host
         timeout-minutes: 18
         run: cmake --build build --config Release --parallel 2

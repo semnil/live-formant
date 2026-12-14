@@ -79,6 +79,8 @@ Cargo builds and tests the Rust workspace with the locked dependency graph. The 
 
 Keep format identities consistent between builds. Include applicable notices from the exact distribution inputs. For direct macOS distribution, sign nested code first, sign the outer package, submit for notarization, attach the ticket to a supported container and check the distributed copy. The [verification plan](verification.md) applies to the packaged artifact.
 
+The [build workflow](../../.github/workflows/build.yml) runs the [VST3 session test](../../tests/host_session.py) in two Pedalboard 0.9.19 processes at 48 kHz with a requested buffer of 64 frames. It compares all settled mono and stereo samples after the host has delivered edits. It checks the [CLAP validator report](../../tests/validate_clap.py) against the exact rejection at 8 kHz and the skipped tests for each system. [AU validation](../../tests/validate-au.sh) uses a fresh GitHub-hosted macOS runner. These checks do not exercise a physical monitoring route. See the [end-to-end measurement procedure](monitoring.md#end-to-end-check).
+
 ---
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
