@@ -13,7 +13,7 @@ fn render(
     parts: &[usize],
     bypass: bool,
     neutral: bool,
-    change: bool,
+    change: Option<usize>,
 ) -> (Vec<f32>, Vec<f32>) {
     let mut e = Engine::new(cfg(rate, 2)).unwrap();
     let mut v = [2., -1., 1., -3., bypass as u8 as f64];
@@ -32,7 +32,7 @@ fn render(
             let t = (i + k) as f64 * std::f64::consts::TAU / (rate as f64);
             let a = (0.13 * (120. * t).sin() + 0.2 * (600. * t).sin() + 0.12 * (1800. * t).sin())
                 as f32
-                + if change && i + k == 31271 { 0.02 } else { 0. };
+                + if change == Some(i + k) { 0.02 } else { 0. };
             [a, 0.]
         };
         x.extend((0..n).map(|k| sample(k)[0]));
@@ -56,24 +56,54 @@ fn render(
     }
     (x, y)
 }
+fn first_change(a: &[f32], b: &[f32]) -> Option<usize> {
+    a.iter().zip(b).position(|(a, b)| (a - b).abs() > 1e-6)
+}
+
 #[test]
 fn streaming() {
     for r in [44100, 48000, 88200, 96000] {
         for (b, neutral) in [(false, true), (true, false)] {
-            let (x, y) = render(r, &[64], b, neutral, false);
+            let (x, y) = render(r, &[64], b, neutral, None);
             assert_eq!(x, y)
         }
-        let (x, y) = render(r, &[64], false, false, false);
-        let other = render(r, &[0, 23, 512, 7, 1, 64, 128], false, false, false).1;
+        let (x, y) = render(r, &[64], false, false, None);
+        let other = render(r, &[0, 23, 512, 7, 1, 64, 128], false, false, None).1;
         assert_eq!(y, other);
         assert_ne!(x, y);
-        let c = render(r, &[128], false, false, true).1;
-        assert_eq!(
-            y.iter().zip(c).position(|(a, b)| (a - b).abs() > 1e-6),
-            Some(31271)
-        );
+        // Render each input perturbation independently, across and within blocks.
+        for sample in [31231, 31232, 31271, 31272] {
+            let changed = render(r, &[128], false, false, Some(sample)).1;
+            assert_eq!(first_change(&y, &changed), Some(sample), "{r} Hz");
+        }
     }
 }
+
+#[test]
+fn gain_step_timing() {
+    // Move the step from the last frame of one block to the first of the next.
+    for rate in [44100, 48000, 88200, 96000] {
+        for (event_block, offset, expected) in [(0, 63, 63), (1, 0, 64)] {
+            let mut engine = Engine::new(cfg(rate, 1)).unwrap();
+            engine.reset([0.; N]);
+            let step = [LFEvent::step(offset, GAIN, -6.)];
+            let mut output = Vec::new();
+            for block in 0..2 {
+                let events = if block == event_block { &step[..] } else { &[] };
+                assert_eq!(
+                    engine.render(64, events, |_| [0.25, 0.], |_, y| output.push(y[0])),
+                    0
+                );
+            }
+            assert_eq!(
+                first_change(&[0.25; 128], &output),
+                Some(expected),
+                "{rate} Hz"
+            );
+        }
+    }
+}
+
 #[test]
 fn reset_and_tails() {
     for r in [44100, 48000, 88200, 96000] {

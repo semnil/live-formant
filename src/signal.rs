@@ -502,3 +502,7 @@ impl Signal {
         Some(out)
     }
 }
+
+#[cfg(test)]
+#[path = "signal_tests.rs"]
+mod tests;

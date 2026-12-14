@@ -56,7 +56,9 @@ Let `L` denote smoothed envelope power in decibels and `Htotal` the combined res
 correction(q) = L(q − d) − L(q) − 20 log10(abs(Htotal(q)))
 ```
 
-At the source shoulder limit the correction to −9…0 dB. At the destination limit it to 0…+9 dB. Use a 210 Hz bandwidth per bell. Fade the correction to zero as `abs(d)` falls from 25 Hz to zero to avoid a jump when direction changes. With zero shift remove that band's correction altogether. Recompute targets from the input only. Feeding the processed output back into the tracker would change this control loop.
+At the source shoulder limit the correction to −9…0 dB. At the destination limit it to 0…+9 dB. Use 210 Hz as the nominal bandwidth that sets the bell's quality factor `Q = fc / 210` with `fc` in hertz. Fade the correction to zero as `abs(d)` falls from 25 Hz to zero to avoid a jump when direction changes. With zero shift remove that band's correction altogether. Recompute targets from the input only. Feeding the processed output back into the tracker would change this control loop.
+
+For nonzero gain, measure the digital bandwidth between the two frequencies at half the center gain in decibels. With the coefficients below, the edge angles `θ` satisfy `abs(cos(θ) − cos(w)) = α sin(θ)`. Their separation is `2 atan(α)` radians per sample, giving a width of `R × atan(α) / π` Hz. For a fixed sample rate `R`, this width narrows as the center rises from 100 to 3600 Hz. At 44.1 kHz it falls from about 209.98 to 200.90 Hz.
 
 ## Filter coefficients
 

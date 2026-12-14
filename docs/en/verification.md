@@ -28,6 +28,8 @@ cascade(k) = 0.014 × A(F1,90) × A(F2,130) × A(2900,170) × A(4050,250) / k^1.
 - **Smoothing control.** At each 2 ms update with a fixed valid target, the remaining fraction of a step is `0.6^n` after `n` updates. Verify 12.96% after 4 and 7.776% after 5. Use this check only for the estimator. Keep the output test independent.
 - **Listening.** Randomize level-matched dry and processed recordings of consenting speakers. Include low and high voices, fast vowels, breath, sibilants, sudden starts, room noise and natural pitch glides. Check listener recognition of changed tone, intelligibility, pitch drift, flutter, clicks and harsh consonants. Keep the phrase and setting for each reproducible defect. A repeatable pitch jump, missing syllable or audible processing glitch fails the listening check. Synthetic scores alone cannot pass it.
 
+The [filter tests](../../src/signal_tests.rs) measure the implemented kernel and impulse responses at all four rates. They also check every decimation phase, the smoothing curve for a fixed observation and the pole radii while controls move. The [streaming tests](../../tests/core.rs) render separate input changes at samples 31231 and 31232 across a block boundary and at samples 31271 and 31272 within a block. On a constant input, move a −6 dB gain step from sample 63 to 64 across two 64-frame blocks. In each run the first output difference must occur at the changed sample.
+
 ## Streaming and monitoring criteria
 
 | Check | Method and target |
@@ -47,7 +49,7 @@ cascade(k) = 0.014 × A(F1,90) × A(F2,130) × A(2900,170) × A(4050,250) / k^1.
 | Scheduled values | Compare physical controls at every frame for duplicate points, adjacent steps, interrupted ramps, boundary endpoints, inactive flush, restored settings and same-block overrides. Force a full host event sink and verify gesture order on recovery. |
 | Concurrency | Run delayed readers, rapid recalls and isolated instances. Require coherent generations, no overwritten pending slot, preserved transient warnings and no processor dependence on a live editor. Detect races and invalid borrows in separate instrumented builds. |
 | Render restrictions | Instrument allocations, frees, locks, waits and system calls in Rust and native callbacks. The counter must detect a deliberately instrumented violation in a test process. Require zero violations in the normal path. Force unwinding in isolation and check containment, silence and instance disposal. |
-| Filter response | Sweep the [analysis and audio filters](signal.md) at all stream rates. Require passband deviation ≤ 0.05 dB and the specified stopband attenuation. Check bell center gain, shelf endpoints and half gain in decibels at its corner to 0.01 dB. Check pole radii and time-varying stability separately. |
+| Filter response | Sweep the [analysis and audio filters](signal.md) at all stream rates. Require passband deviation ≤ 0.05 dB and the specified stopband attenuation. Check bell center gain, shelf endpoints and half gain in decibels at its corner to 0.01 dB. Check resonance pole radii against `exp(−πB/R)` for F1 (B = 150 Hz) and F2 (B = 190 Hz). Sweep bell centers from 100 to 3600 Hz in 100 Hz steps at ±3 and ±9 dB. Include 600 Hz as a low-frequency reference where the width is close to the nominal 210 Hz. Use the impulse response to locate both half-gain points in dB between DC and Nyquist. Require the measured width to match `R × atan(α) / π` within 0.00002 Hz. Check time-varying stability separately. |
 
 ## Editor and host criteria
 
