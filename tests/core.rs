@@ -142,23 +142,70 @@ fn codec() {
         b[12 + 12 * i..20 + 12 * i].copy_from_slice(&f64::NAN.to_le_bytes());
         assert_eq!(decode(&b), None)
     }
-    for n in [0u32, 255, 256, 257] {
-        let mut b = b"LFST".to_vec();
-        b.extend(n.to_le_bytes());
-        for id in 0..n {
-            b.extend((id + 1000).to_le_bytes());
-            b.extend(1.0f64.to_le_bytes())
+}
+
+#[test]
+fn state_limits_preserve_both_owners() {
+    fn payload(count: u32) -> Vec<u8> {
+        let mut data = b"LFST".to_vec();
+        data.extend(count.to_le_bytes());
+        for i in 0..count {
+            let id = if i == 0 { 100 } else { 1000 + i };
+            data.extend(id.to_le_bytes());
+            data.extend(1.25f64.to_le_bytes());
         }
-        assert_eq!(decode(&b).is_some(), n <= 256);
-        if n == 256 {
-            b.push(0);
-            assert!(decode(&b).is_none());
-            b.pop();
-            b[8..12].copy_from_slice(&1001u32.to_le_bytes());
-            assert!(decode(&b).is_none())
+        data
+    }
+
+    // SAFETY: the audio and control owners are serialized. Each length matches
+    // the allocation including when the header deliberately lies about count.
+    unsafe {
+        let (mut a, mut c) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(lf_create(&cfg(48000, 1), &mut a, &mut c), 0);
+        assert_eq!(lf_start(a), 0);
+        let before = [-1., 2., 3., -4., 1.];
+        let check = |data: &[u8], result, expected| {
+            assert_eq!(lf_values(c, before.as_ptr()), 0);
+            let mut values = [0.; N];
+            assert_eq!(lf_audio_values(a, values.as_mut_ptr()), 0);
+            assert_eq!(values, before);
+            let n = data.len() as u32;
+            assert_eq!(lf_load(c, data.as_ptr(), n), result);
+            assert_eq!(lf_decode(data.as_ptr(), n, values.as_mut_ptr()), result);
+            assert_eq!(values, expected);
+            values.fill(f64::NAN);
+            assert_eq!(lf_read(c, values.as_mut_ptr(), ptr::null_mut()), 0);
+            assert_eq!(values, expected);
+            values.fill(f64::NAN);
+            assert_eq!(lf_audio_values(a, values.as_mut_ptr()), 0);
+            assert_eq!(values, expected);
+        };
+        check(&payload(0), 0, [0.; N]);
+        for n in [255, 256] {
+            check(&payload(n), 0, [1.25, 0., 0., 0., 0.]);
         }
+        let mut unknown = payload(256);
+        unknown[8..12].copy_from_slice(&1000u32.to_le_bytes());
+        check(&unknown, 0, [0.; N]);
+        unknown[8..12].copy_from_slice(&1001u32.to_le_bytes());
+        check(&unknown, -3, before);
+        let mut bad = payload(256);
+        bad.push(0);
+        check(&bad, -3, before);
+        check(&bad[..MAX_STATE - 1], -3, before);
+        check(&payload(257), -3, before);
+        check(b"LFST\xff\xff\xff\xff", -3, before);
+        for (id, value) in [(100u32, 2.), (103, 7.), (104, 0.5), (999, f64::INFINITY)] {
+            let mut data = payload(2);
+            data[20..24].copy_from_slice(&id.to_le_bytes());
+            data[24..].copy_from_slice(&value.to_le_bytes());
+            check(&data, -3, before);
+        }
+        assert_eq!(lf_stop(a), 0);
+        assert_eq!(lf_destroy(a, c), 0);
     }
 }
+
 #[test]
 fn events() {
     let mut e = Engine::new(cfg(48000, 1)).unwrap();
