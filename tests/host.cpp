@@ -79,7 +79,9 @@ void probeControl() {
   pthread_mutex_destroy(&lock);
 #else
   // Run before loading the plugin or creating any host windows.
+  std::fputs("Starting Windows render probe\n", stderr);
   CHECK(initializeWindowsProbe());
+  std::fputs("Running Windows probe controls\n", stderr);
   SRWLOCK lock = SRWLOCK_INIT;
   auto file =
       CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
@@ -960,7 +962,9 @@ int main(int argc, char **argv) {
     [NSApplication sharedApplication];
 #endif
     probeControl();
+    std::fputs("Probe controls passed, loading effect\n", stderr);
     Module m(argv[2]);
+    std::fputs("Loaded effect, starting format checks\n", stderr);
     std::string format = argv[1];
     if (format == "clap")
       testClap(m);

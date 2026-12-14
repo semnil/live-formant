@@ -1,6 +1,7 @@
 // Test-host instrumentation for the current process only. Record categories,
 // with no addresses, buffers, names or other data from the observed calls.
 #define WIN32_LEAN_AND_MEAN
+#include <atomic>
 #include <cstdio>
 #include <windows.h>
 
@@ -9,12 +10,17 @@
 
 namespace {
 enum : unsigned { Allocate = 1, Release = 2, Lock = 4, Wait = 8, IO = 16 };
-constinit thread_local unsigned seen = 0;
-constinit thread_local bool measuring = false;
+// Heap and lock calls can occur before a new thread has its TLS storage.
+// Use only process-lifetime atomics and the ID of the current measuring thread.
+static_assert(std::atomic<DWORD>::is_always_lock_free);
+static_assert(std::atomic<unsigned>::is_always_lock_free);
+constinit std::atomic<DWORD> watched{0};
+constinit std::atomic<unsigned> seen{0};
 
 void record(unsigned category) {
-  if (measuring)
-    seen |= category;
+  auto id = watched.load(std::memory_order_relaxed);
+  if (id && id == GetCurrentThreadId())
+    seen.fetch_or(category, std::memory_order_relaxed);
 }
 
 #define OBSERVE(name, group, arguments, invoke)                                \
@@ -44,11 +50,13 @@ OBSERVE(WriteFile, IO,
 
 extern "C" void monitorRender(bool enable) {
   if (enable)
-    seen = 0;
-  measuring = enable;
+    seen.store(0, std::memory_order_relaxed);
+  watched.store(enable ? GetCurrentThreadId() : 0, std::memory_order_relaxed);
 }
 
-extern "C" unsigned renderCalls() { return seen; }
+extern "C" unsigned renderCalls() {
+  return seen.load(std::memory_order_relaxed);
+}
 
 // lf_host runs a single test per process. Install once on its initial thread,
 // before loading either packaged format. Fail the test on incomplete coverage.
