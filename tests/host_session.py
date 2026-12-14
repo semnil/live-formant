@@ -11,6 +11,9 @@ import pedalboard
 
 
 def render(bundle, session, phase):
+    # Match the path used by the Windows SDK host for a packaged module.
+    if sys.platform == "win32":
+        bundle = bundle / "Contents" / "x86_64-win" / bundle.name
     plugin = pedalboard.load_plugin(str(bundle))
     assert plugin.name == "Live Formant" and plugin.is_effect
     assert plugin.reported_latency_samples == 0
