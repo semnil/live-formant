@@ -38,14 +38,17 @@ fn allocation_free_render_and_stale_display() {
     let mut l = [0.1f32; 64];
     let mut r = [0.0f32; 64];
     let events = [LFEvent::step(0, 0, 2.), LFEvent::step(9, 2, 6.)];
-    let block = LFBlock {
-        frames: 64,
-        count: 2,
-        events: events.as_ptr(),
-        reserved: 0,
-        silent_in: 0,
-        input: [l.as_ptr(), r.as_ptr()],
-        output: [l.as_mut_ptr(), r.as_mut_ptr()],
+    let in_place = |l: &mut [f32; 64], r: &mut [f32; 64]| {
+        let output = [l.as_mut_ptr(), r.as_mut_ptr()];
+        LFBlock {
+            frames: 64,
+            count: 2,
+            events: events.as_ptr(),
+            reserved: 0,
+            silent_in: 0,
+            input: output.map(|p| p.cast_const()),
+            output,
+        }
     };
     let mut d = LFDisplay::default();
     // SAFETY: matched handles, exact in-place buffers and no overlapping calls.
@@ -56,23 +59,23 @@ fn allocation_free_render_and_stale_display() {
         drop(std::hint::black_box(Box::new(1_u64)));
         MONITOR.set(false);
         assert!(HEAP.swap(0, Relaxed) >= 2);
-        let mut crossed = block;
-        crossed.output.swap(0, 1);
         MONITOR.set(true);
-        for i in 0..1024 {
+        for i in 0..if cfg!(miri) { 2 } else { 1024 } {
             for (j, x) in l.iter_mut().enumerate() {
                 *x = (((i * 64 + j) as f32 * 0.125).sin()) * 0.2;
             }
-            assert_eq!(lf_process(a, &block, &mut d), 0);
+            assert_eq!(lf_process(a, &in_place(&mut l, &mut r), &mut d), 0);
             assert!(r.iter().all(|&x| x == 0.));
         }
+        let mut crossed = in_place(&mut l, &mut r);
+        crossed.output.swap(0, 1);
         assert_eq!(lf_process_host(a, &crossed, &mut d), 0);
         assert_eq!(lf_reset(a), 0);
         MONITOR.set(false);
         assert_eq!(HEAP.load(Relaxed), 0);
         assert_eq!(lf_read(c, null_mut(), &mut d), 0);
         assert_eq!(d.sequence, 0);
-        assert_eq!(lf_process(a, &block, &mut d), 0);
+        assert_eq!(lf_process(a, &in_place(&mut l, &mut r), &mut d), 0);
         assert_eq!(lf_read(c, null_mut(), &mut d), 0);
         assert_eq!(d.sequence, 1);
         assert_eq!(lf_stop(a), 0);
