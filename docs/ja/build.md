@@ -24,6 +24,15 @@ Python 3.11 以降を使い、出力先は新しいディレクトリにしま�
 
 両 OS で、CTest と梱包ツールは試験用ホストを使い、VST3 の音声処理部と制御部が `PClassInfo2.version` で返す版を `Cargo.toml` の版と照合します。
 
+梱包前の[復元検査](../../scripts/check_rebuild.py)では、`build/plugins` を退避してビルドし直します。すべてのファイルの相対パスと SHA-256 が最初のビルドと一致することを確認します。さらにもう一度ビルドしても、中身と更新日時が変わらず、macOS では `codesign` も実行されないことを確認します。次に macOS では、AUv2 の `Info.plist` と VST3 の `_CodeSignature/CodeResources` を、日付が古く中身が異なるファイルに置き換えます。ビルドし直して、全ファイルの SHA-256 が元に戻ることを確認します。梱包ツールは復元後のファイルを検査します。
+
+手元で自動試験と同じ検査をするには、ビルドの後に[検査用スクリプトの試験](../../scripts/test_check_rebuild.py)と復元検査を実行します。
+
+```sh
+python3 -B scripts/test_check_rebuild.py
+python3 -B scripts/check_rebuild.py build
+```
+
 下のコマンドは `build/kits` を使います。CMake に `-DLF_SDK_DIR=<directory>` を指定した場合は、コマンドの末尾に `--kits <directory>` を足して、梱包ツールにも同じディレクトリを指定してください。
 
 ```sh
