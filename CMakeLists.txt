@@ -48,6 +48,7 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
     list(APPEND clap_env ${profile_env})
     # The C++ linker needs the profiler from the same toolchain as the static library.
     execute_process(COMMAND rustc --print target-libdir --target ${arch}
+      WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
       OUTPUT_VARIABLE rust_libs OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     file(GLOB rust_profiler "${rust_libs}/libprofiler_builtins-*.rlib")
     list(LENGTH rust_profiler profile_count)
