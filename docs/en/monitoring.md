@@ -41,3 +41,17 @@ Use a low-level test burst and a two-channel recorder sharing one clock. Record 
 1. Capture the route with the effect removed, bypassed and engaged. Keep rate, block size and routing fixed. Repeat with a known sample delay as a positive control.
 2. Measure the first reproducible onset above the recorded noise floor and the peak of cross-correlation. Subtract only the measured recorder skew. Save both estimates. Spectral changes can move the correlation peak.
 3. Record host and driver versions, interface, rate, block size, other effects, event count, median, upper percentiles, maximum and dropouts. Apply the [monitoring criteria](verification.md) to each configuration separately. A software-only render cannot qualify this path.
+
+## Offline measurement and listening
+
+Use [monitor.py](../../scripts/monitor.py) with Python 3.10 or later. Create private `measurements` and `recordings` directories first. The tool never opens an audio device. Run each command separately once its inputs exist.
+
+```sh
+python3 scripts/monitor.py generate measurements/bursts.wav
+python3 scripts/monitor.py analyze measurements --added-frames 64
+python3 scripts/monitor.py listen recordings/dry.wav recordings/wet.wav measurements/pair
+```
+
+- Generate 100 bursts at 100 ms intervals. Capture the full sequence including at least 50 ms of initial silence. Use stereo 48 kHz, 16-bit PCM WAV with a shared clock and reference on the left. Name the five captures `calibration.wav`, `removed.wav`, `bypass.wav`, `engaged.wav` and `control.wav`. For the control add 64 frames to the engaged return only, or set the argument to the actual inserted delay.
+- The onset requires three samples in four above eight times the initial noise RMS or eight PCM units, whichever is larger. The second estimate searches for maximum absolute correlation within 128 frames of that onset. The report includes raw frames and subtracts the median recorder skew for each estimator. Both median control differences must be within one frame of the inserted delay. The 95th onset percentile must be at most 10 ms for each of the three routes at the 64-frame reference setting. A nonzero exit means the analysis failed or a route missed the target. Keep the 30-minute streaming log and dropout counts separately.
+- With the speaker's consent, export both recordings as 48 kHz, 16-bit PCM mono WAV files. Align their start times and keep them the same length. The tool attenuates the louder file to match root mean square level and randomly assigns A and B in a new directory. Score the [listening criteria](verification.md) before opening `answer.txt`. Retain the settings and phrase privately. Level matching alone cannot establish equal perceived loudness.
