@@ -8,7 +8,16 @@
 #include <pthread.h>
 #include <unistd.h>
 // Exercise the embedded model without opening a window or posting input events.
+// Only the three properties read by the view. Never enqueue an AppKit event.
+@interface HostInput : NSObject
+@property unsigned short keyCode;
+@property NSEventModifierFlags modifierFlags;
+@property NSPoint locationInWindow;
+@end
+@implementation HostInput
+@end
 @interface NSView (HostTest)
+- (void)lost:(NSNotification *)note;
 - (NSTimer *)timer;
 - (void)emit:(uint32_t)action event:(NSEvent *)event value:(double)value;
 @end
@@ -30,6 +39,7 @@ extern "C" unsigned renderCalls();
 #include "../native/live_formant.h"
 #include "clap/clap.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstdataexchange.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -284,23 +294,281 @@ template <class Run> void benchmark(Run run) {
       }
 }
 
+// Read the packaged CLAP extension tables as a host would before activation.
+void checkClapPorts(const clap_plugin_t *p,
+                    const clap_plugin_audio_ports_config_t *config) {
+  auto ports = static_cast<const clap_plugin_audio_ports_t *>(
+      p->get_extension(p, CLAP_EXT_AUDIO_PORTS));
+  CHECK(ports && config->count(p) == 2);
+  clap_audio_ports_config_t layout{};
+  CHECK(!config->get(p, 2, &layout) && !config->get(p, 0, nullptr));
+  CHECK(!config->select(p, 0));
+  for (unsigned n : {2u, 1u}) {
+    CHECK(config->get(p, n - 1, &layout) && layout.id == n);
+    CHECK(!std::strcmp(layout.name, n == 1 ? "Mono" : "Stereo"));
+    const char *type = n == 1 ? CLAP_PORT_MONO : CLAP_PORT_STEREO;
+    CHECK(layout.has_main_input && layout.has_main_output &&
+          layout.input_port_count == 1 && layout.output_port_count == 1 &&
+          layout.main_input_channel_count == n &&
+          layout.main_output_channel_count == n &&
+          !std::strcmp(layout.main_input_port_type, type) &&
+          !std::strcmp(layout.main_output_port_type, type));
+    CHECK(config->select(p, n));
+    for (bool input : {true, false}) {
+      clap_audio_port_info_t info{};
+      CHECK(ports->count(p, input) == 1);
+      CHECK(!ports->get(p, 1, input, &info) &&
+            !ports->get(p, 0, input, nullptr));
+      CHECK(ports->get(p, 0, input, &info) && info.id == 0 &&
+            info.channel_count == n && info.in_place_pair == 0 &&
+            (info.flags & CLAP_AUDIO_PORT_IS_MAIN) &&
+            !std::strcmp(info.port_type, type) &&
+            !std::strcmp(info.name, input ? "Input" : "Output"));
+    }
+  }
+}
+
+void checkClapParams(const clap_plugin_t *p,
+                     const clap_plugin_params_t *params) {
+  struct Parameter {
+    const char *name;
+    double low, high;
+    const char *text;
+  };
+  const Parameter expected[] = {{"Formant 1", -3, 3, "3.00 st"},
+                                {"Formant 2", -3, 3, "3.00 st"},
+                                {"Brightness", -6, 6, "6.00 dB"},
+                                {"Output gain", -24, 6, "6.00 dB"},
+                                {"Bypass", 0, 1, "On"}};
+  clap_param_info_t info{};
+  char text[32]{};
+  double value = 0;
+  for (unsigned i = 0; i < 5; ++i) {
+    auto &spec = expected[i];
+    CHECK(params->get_info(p, i, &info) && info.id == 100 + i &&
+          !std::strcmp(info.name, spec.name) && info.min_value == spec.low &&
+          info.max_value == spec.high && info.default_value == 0);
+    CHECK(info.flags & CLAP_PARAM_IS_AUTOMATABLE);
+    CHECK(bool(info.flags & CLAP_PARAM_IS_BYPASS) == (i == 4));
+    CHECK(bool(info.flags & CLAP_PARAM_IS_STEPPED) == (i == 4));
+    CHECK(params->get_value(p, info.id, &value) && value == 0);
+    CHECK(params->value_to_text(p, info.id, spec.high, text, sizeof(text)));
+    CHECK(!std::strcmp(text, spec.text));
+    CHECK(params->text_to_value(p, info.id, text, &value) &&
+          value == spec.high);
+    CHECK(
+        !params->value_to_text(p, info.id, spec.high, text,
+                               static_cast<uint32_t>(std::strlen(spec.text))));
+  }
+  CHECK(params->value_to_text(p, 104, 0, text, sizeof(text)) &&
+        !std::strcmp(text, "Off"));
+  CHECK(params->text_to_value(p, 104, " Off ", &value) && value == 0);
+  CHECK(params->text_to_value(p, 103, " -80 dB ", &value) && value == -24);
+  for (const char *bad : {"NaN", "2 st", "\xff", ""}) {
+    CHECK(!params->text_to_value(p, 103, bad, &value) && value == -24);
+  }
+  CHECK(!params->get_info(p, 5, &info) && !params->get_info(p, 0, nullptr));
+  CHECK(!params->get_value(p, 99, &value) &&
+        !params->get_value(p, 100, nullptr));
+  CHECK(!params->value_to_text(p, 99, 0, text, sizeof(text)));
+  CHECK(!params->value_to_text(p, 100, NAN, text, sizeof(text)));
+  CHECK(!params->text_to_value(p, 99, "0", &value));
+  CHECK(!params->text_to_value(p, 100, nullptr, &value));
+}
+
+void checkClapGui(const clap_plugin_t *p, const clap_plugin_gui_t *gui,
+                  const clap_window_t &parent) {
+  const char *api = nullptr;
+  bool floating = true;
+  CHECK(!gui->get_preferred_api(p, nullptr, &floating));
+  CHECK(gui->get_preferred_api(p, &api, &floating) && !floating &&
+        !std::strcmp(api, parent.api));
+  CHECK(!gui->create(p, api, true) && gui->create(p, api, false));
+  CHECK(!gui->create(p, api, false) && !gui->show(p));
+  uint32_t w = 0, h = 0;
+  CHECK(!gui->set_scale(p, 0) && !gui->get_size(p, &w, nullptr));
+  CHECK(gui->get_size(p, &w, &h) && w == 760 && h == 488);
+  CHECK(!gui->set_size(p, w + 1, h) && gui->set_size(p, w, h));
+  clap_gui_resize_hints_t hints{};
+  CHECK(!gui->can_resize(p) && !gui->get_resize_hints(p, &hints));
+  w = h = 1;
+  CHECK(gui->adjust_size(p, &w, &h) && w == 760 && h == 488);
+  auto bad = parent;
+  bad.api = "unsupported";
+  CHECK(!gui->set_parent(p, &bad) && !gui->set_parent(p, nullptr));
+  bad = parent;
+  bad.ptr = nullptr;
+  CHECK(!gui->set_parent(p, &bad));
+  CHECK(!gui->set_transient(p, &parent));
+  gui->suggest_title(p, "Host");
+  CHECK(gui->set_parent(p, &parent) && !gui->set_parent(p, &parent));
+  CHECK(gui->show(p));
+}
+
+struct ClapNotifications {
+  unsigned flush = 0, rescan = 0;
+  static const void *extension(const clap_host_t *, const char *id) {
+    static const clap_host_params_t params{
+        [](const clap_host_t *h, clap_param_rescan_flags flags) {
+          EXPECT(flags == CLAP_PARAM_RESCAN_VALUES);
+          ++static_cast<ClapNotifications *>(h->host_data)->rescan;
+        },
+        nullptr,
+        [](const clap_host_t *h) {
+          ++static_cast<ClapNotifications *>(h->host_data)->flush;
+        }};
+    return !std::strcmp(id, CLAP_EXT_PARAMS) ? &params : nullptr;
+  }
+};
+
+void checkClapEvents(const clap_plugin_t *p, const clap_plugin_params_t *params,
+                     clap_process_t block, Buffers &buf,
+                     clap_event_param_value_t event) {
+  // Ignore unsupported targets and keep the last global value at each time.
+  event.param_id = 103;
+  event.value = -12;
+  event.header.time = 0;
+  std::array<clap_event_param_value_t, 7> batch;
+  batch.fill(event);
+  batch[0].header.space_id = 1;
+  batch[1].key = 60;
+  batch[2].param_id = 99;
+  batch[3].value = NAN;
+  batch[5].header.time = batch[6].header.time = frames - 1;
+  batch[5].value = 6;
+  batch[6].value = -3;
+  clap_input_events_t list{
+      &batch, [](auto) -> uint32_t { return 4; },
+      [](const clap_input_events_t *s,
+         uint32_t i) -> const clap_event_header_t * {
+        return &(*static_cast<decltype(batch) *>(s->ctx))[i].header;
+      }};
+  block.in_events = &list;
+  auto render = [&] { return p->process(p, &block); };
+  auto rejected = [&] {
+    buf.y.fill(.5f);
+    CHECK(render() == CLAP_PROCESS_ERROR && buf.y == Samples{});
+  };
+  double value;
+  buf.x.fill(.25f);
+  CHECK(render() == CLAP_PROCESS_CONTINUE);
+  CHECK(params->get_value(p, 103, &value) && value == -6);
+  buf.check(pow(10., -6. / 20));
+  list.size = [](auto) -> uint32_t { return 7; };
+  batch[6].header.time = frames;
+  rejected();
+  batch[6].header.time = 1;
+  rejected();
+  CHECK(params->get_value(p, 103, &value) && value == -6);
+  batch[6].header.time = frames - 1;
+  CHECK(render() == CLAP_PROCESS_CONTINUE);
+  CHECK(params->get_value(p, 103, &value) && value == -3);
+  CHECK(buf.y.front() > buf.y[frames - 2] && buf.y[frames - 2] > 0);
+  CHECK(buf.y.back() > buf.y[frames - 2]);
+  list.get = [](auto, uint32_t) -> const clap_event_header_t * {
+    return nullptr;
+  };
+  rejected();
+  list.get = nullptr;
+  rejected();
+  block.in_events = nullptr;
+  block.audio_inputs = nullptr;
+  rejected();
+  CHECK(p->process(p, nullptr) == CLAP_PROCESS_ERROR);
+}
+
+void checkClapSleep(const clap_plugin_t *p, clap_process_t block,
+                    Buffers &buf) {
+  auto tail = static_cast<const clap_plugin_tail_t *>(
+      p->get_extension(p, CLAP_EXT_TAIL));
+  CHECK(tail && tail->get(p) == 1536);
+  buf.x.fill(0);
+  buf.y.fill(.5f);
+  p->reset(p);
+  unsigned quiet = 0;
+  for (;;) {
+    auto status = p->process(p, &block);
+    quiet += frames;
+    CHECK(buf.y == Samples{} && block.audio_outputs->constant_mask == 1);
+    if (status == CLAP_PROCESS_SLEEP)
+      break;
+    CHECK(status == CLAP_PROCESS_CONTINUE && quiet < 48000);
+  }
+  CHECK(quiet >= tail->get(p));
+  buf.x.fill(.25f);
+  CHECK(p->process(p, &block) == CLAP_PROCESS_CONTINUE);
+  CHECK(block.audio_outputs->constant_mask == 0 && buf.y == buf.x);
+}
+
+#ifdef __APPLE__
+void checkClapBacklog(const clap_plugin_t *p,
+                      const clap_plugin_params_t *params, NSView *panel,
+                      const ClapNotifications &notifications) {
+  // With no flushes, the gesture must retain its last value and end together.
+  NSView *item = panel.subviews[5];
+  [item emit:1 event:nil value:0];
+  for (int i = 0; i < 270; ++i)
+    [item emit:12 event:nil value:(i % 2 ? .1 : -.1)];
+  [item emit:12 event:nil value:1.5];
+  [item emit:4 event:nil value:0];
+  [item accessibilityPerformIncrement];
+  unsigned before = notifications.flush;
+  CHECK(statusIs(panel, @"Edit rejected · Try again",
+                 @"編集できません · 再操作してください"));
+  CHECK(notifications.flush > before);
+  struct Output {
+    unsigned count = 0;
+    double last = 0;
+  } received;
+  clap_output_events_t sink{
+      &received,
+      [](const clap_output_events_t *s, const clap_event_header_t *h) {
+        auto &events = *static_cast<Output *>(s->ctx);
+        if (events.count == 0 || events.count == 255) {
+          CHECK(h->type == (events.count ? CLAP_EVENT_PARAM_GESTURE_END
+                                         : CLAP_EVENT_PARAM_GESTURE_BEGIN));
+          CHECK(reinterpret_cast<const clap_event_param_gesture_t *>(h)
+                    ->param_id == 102);
+        } else {
+          CHECK(h->type == CLAP_EVENT_PARAM_VALUE);
+          auto value = reinterpret_cast<const clap_event_param_value_t *>(h);
+          CHECK(value->param_id == 102);
+          events.last = value->value;
+        }
+        ++events.count;
+        return true;
+      }};
+  params->flush(p, nullptr, &sink);
+  double value;
+  CHECK(received.count == 256 && received.last == 1.5 &&
+        params->get_value(p, 102, &value) && value == received.last);
+}
+#endif
+
 void testClap(Module &m) {
   auto entry = static_cast<const clap_plugin_entry_t *>(m.symbol("clap_entry"));
   CHECK(entry->init(m.path.c_str()));
   auto f = static_cast<const clap_plugin_factory_t *>(
       entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
   CHECK(f && f->get_plugin_count(f) == 1);
+  CHECK(!entry->get_factory("missing") && !f->get_plugin_descriptor(f, 1));
+  ClapNotifications notifications;
   clap_host_t host{CLAP_VERSION,
-                   nullptr,
+                   &notifications,
                    "Test",
                    "semnil",
                    "",
                    "1",
-                   [](auto, auto) -> const void * { return nullptr; },
+                   ClapNotifications::extension,
                    [](auto) {},
                    [](auto) {},
                    [](auto) {}};
-  auto p = f->create_plugin(f, &host, f->get_plugin_descriptor(f, 0)->id);
+  auto id = f->get_plugin_descriptor(f, 0)->id;
+  auto old = host;
+  old.clap_version.major = 0;
+  CHECK(!f->create_plugin(f, &old, id) &&
+        !f->create_plugin(f, &host, "missing"));
+  auto p = f->create_plugin(f, &host, id);
   CHECK(p && p->init(p));
   auto ports = static_cast<const clap_plugin_audio_ports_config_t *>(
       p->get_extension(p, CLAP_EXT_AUDIO_PORTS_CONFIG));
@@ -314,10 +582,17 @@ void testClap(Module &m) {
       p->get_extension(p, CLAP_EXT_LATENCY));
   CHECK(ports && ports->select(p, 1) && params && params->count(p) == 5 &&
         state && gui && latency);
+  p->on_main_thread(p);
+  CHECK(!p->get_extension(p, "missing"));
+  checkClapPorts(p, ports);
+  checkClapParams(p, params);
+  CHECK(!p->start_processing(p) && !p->activate(p, 48000, 0, frames));
+  CHECK(!p->activate(p, 48000, 1, UINT32_MAX));
   for (double rate : unsupported)
     CHECK(!p->activate(p, rate, 1, frames));
   CHECK(prepare([&] { return p->activate(p, 48000, 1, frames); }) &&
         latency->get(p) == 0);
+  CHECK(!ports->select(p, 2));
   clap_event_param_value_t event{
       {sizeof(event), 0, 0, CLAP_EVENT_PARAM_VALUE, 0},
       103,
@@ -358,8 +633,15 @@ void testClap(Module &m) {
         b.erase(b.begin(), b.begin() + n);
         return n;
       }};
-  CHECK(state->load(p, &reader));
-  CHECK(p->start_processing(p));
+  clap_ostream_t stalled{
+      nullptr, [](auto, const void *, uint64_t) -> int64_t { return 0; }};
+  clap_istream_t failed{nullptr,
+                        [](auto, void *, uint64_t) -> int64_t { return -1; }};
+  CHECK(!state->save(p, nullptr) && !state->save(p, &stalled));
+  CHECK(!state->load(p, nullptr) && !state->load(p, &failed) &&
+        !notifications.rescan);
+  CHECK(state->load(p, &reader) && notifications.rescan == 1);
+  CHECK(p->start_processing(p) && !p->start_processing(p));
   Buffers buf;
   clap_audio_buffer_t in{&buf.in, nullptr, 1, 0, 0},
       out{&buf.out, nullptr, 1, 0, 0};
@@ -376,6 +658,7 @@ void testClap(Module &m) {
           CLAP_PROCESS_CONTINUE);
     buf.check(pow(10., -6. / 20));
   }
+  checkClapEvents(p, params, block, buf, event);
   event.param_id = 100;
   event.value = 3;
   block.in_events = &events;
@@ -397,6 +680,7 @@ void testClap(Module &m) {
     block.in_events = nullptr;
   }
   buf.check(1.);
+  checkClapSleep(p, block, buf);
   for (int i = 0; i < 2; ++i) {
     clap_window_t w{};
     w.ptr = m.native();
@@ -405,8 +689,7 @@ void testClap(Module &m) {
 #else
     w.api = CLAP_WINDOW_API_WIN32;
 #endif
-    CHECK(gui->create(p, w.api, false) && gui->set_parent(p, &w) &&
-          gui->show(p));
+    checkClapGui(p, gui, w);
     m.verify();
 #ifdef __APPLE__
     NSScrollView *scroll = (NSScrollView *)m.parent.subviews[0];
@@ -478,11 +761,46 @@ void testClap(Module &m) {
       params->flush(p, nullptr, &endOnly);
       EXPECT(sent == 1 && params->get_value(p, 102, &x) &&
              std::abs(x - .2) < 1e-6);
+      checkClapBacklog(p, params, panel, notifications);
+    } else {
+      EXPECT(statusIs(panel, @"No display data", @"表示データなし"));
+      CHECK(!state->load(p, &reader));
+      CHECK(statusIs(panel, @"Restore failed · Settings kept",
+                     @"復元失敗 · 元の設定を維持"));
     }
 #endif
     CHECK(gui->hide(p));
     gui->destroy(p);
   }
+#ifdef __APPLE__
+  // A host without the optional parameter extension polls edits itself,
+  // including while the processor is inactive.
+  auto basic = host;
+  basic.get_extension = [](auto, auto) -> const void * { return nullptr; };
+  auto idle = f->create_plugin(f, &basic, id);
+  CHECK(idle && idle->init(idle));
+  auto controls = static_cast<const clap_plugin_params_t *>(
+      idle->get_extension(idle, CLAP_EXT_PARAMS));
+  auto presets = static_cast<const clap_plugin_state_t *>(
+      idle->get_extension(idle, CLAP_EXT_STATE));
+  auto editor = static_cast<const clap_plugin_gui_t *>(
+      idle->get_extension(idle, CLAP_EXT_GUI));
+  CHECK(controls && presets && editor && bytes.empty());
+  CHECK(presets->save(idle, &stream));
+  clap_window_t parent{};
+  parent.api = CLAP_WINDOW_API_COCOA;
+  parent.ptr = m.native();
+  checkClapGui(idle, editor, parent);
+  NSView *panel = [(NSScrollView *)m.parent.subviews[0] documentView];
+  CHECK([panel.subviews[5] accessibilityPerformIncrement]);
+  controls->flush(idle, nullptr, &sink);
+  CHECK(controls->get_value(idle, 102, &x) && std::abs(x - .1) < 1e-6);
+  CHECK(presets->load(idle, &reader) && controls->get_value(idle, 102, &x) &&
+        x == 0);
+  CHECK([panel.subviews[5].accessibilityValue doubleValue] == 0);
+  editor->destroy(idle);
+  idle->destroy(idle);
+#endif
   out.data32 = &buf.in;
   block.audio_inputs_count = 0;
   buf.x.fill(.25f);
@@ -620,6 +938,81 @@ public:
     receiver->onDataExchangeBlocksReceived(0, 1, &block, false);
   }
 };
+void checkVstBlocks(IAudioProcessor *processor, ProcessData block,
+                    Buffers &buf) {
+  auto rejected = [&] {
+    buf.y.fill(.5f);
+    block.outputs->silenceFlags = 0;
+    CHECK(processor->process(block) == kResultFalse && buf.y == Samples{} &&
+          block.outputs->silenceFlags == 1);
+  };
+  block.numInputs = 0;
+  rejected();
+  block.numInputs = 1;
+  block.inputs->numChannels = 2;
+  rejected();
+  block.inputs->numChannels = 1;
+  block.inputs->channelBuffers32 = nullptr;
+  rejected();
+  block.inputs->channelBuffers32 = &buf.in;
+
+  ParameterChanges invalid;
+  int32 index = 0;
+  auto q = invalid.addParameterData(103, index);
+  CHECK(q && q->addPoint(0, .2, index) == kResultTrue &&
+        q->addPoint(8, .3, index) == kResultTrue &&
+        q->addPoint(frames, .4, index) == kResultTrue);
+  block.inputParameterChanges = &invalid;
+  rejected();
+  // A rejected batch cannot leak its first two points into the next block.
+  buf.x.fill(.25f);
+  block.inputParameterChanges = nullptr;
+  CHECK(processor->process(block) == kResultOk && !block.outputs->silenceFlags);
+  buf.check(1);
+
+  ParameterChanges changes;
+  changes.addParameterData(100, index); // No points.
+  CHECK(changes.addParameterData(99, index)->addPoint(0, .5, index) ==
+        kResultTrue);
+  q = changes.addParameterData(103, index);
+  CHECK(q && q->addPoint(0, .8, index) == kResultTrue &&
+        q->addPoint(1, NAN, index) == kResultTrue &&
+        q->addPoint(31, .6, index) == kResultTrue &&
+        q->addPoint(frames - 1, .4, index) == kResultTrue);
+  block.inputParameterChanges = &changes;
+  CHECK(processor->process(block) == kResultTrue);
+  CHECK(buf.y.front() == .25f && buf.y.back() < buf.y[31] && buf.y[31] < .25f);
+  // A zero-frame flush adopts the last value without consuming samples.
+  ParameterChanges flush;
+  CHECK(flush.addParameterData(103, index)->addPoint(8, .8, index) ==
+        kResultTrue);
+  block.inputParameterChanges = &flush;
+  block.numSamples = 0;
+  auto saved = buf.y;
+  CHECK(processor->process(block) == kResultTrue && buf.y == saved);
+  block.numSamples = frames;
+  block.inputParameterChanges = nullptr;
+  for (int i = 0; i < 16; ++i)
+    CHECK(processor->process(block) == kResultTrue);
+  buf.check(1);
+}
+
+void checkVstSize(IPlugView *view) {
+  IPlugViewContentScaleSupport *scale = nullptr;
+  CHECK(view->queryInterface(IPlugViewContentScaleSupport::iid,
+                             (void **)&scale) == kResultTrue);
+  CHECK(scale->setContentScaleFactor(0) == kResultFalse);
+  scale->release();
+  ViewRect invalid(0, 0, 0, 488);
+  CHECK(view->onSize(&invalid) == kResultFalse);
+  for (int w : {380, 760}) {
+    ViewRect size(0, 0, w, 488), actual;
+    CHECK(view->onSize(&size) == kResultTrue &&
+          view->getSize(&actual) == kResultTrue);
+    CHECK(actual.getWidth() == w && actual.getHeight() == 488);
+  }
+}
+
 void testVst(Module &m) {
 #ifdef __APPLE__
   auto bundle =
@@ -655,7 +1048,10 @@ void testVst(Module &m) {
                              (void **)&host.receiver) == kResultOk);
   TestHandler handler;
   CHECK(ctrl->setComponentHandler(&handler) == kResultTrue);
-  SpeakerArrangement mono = SpeakerArr::kMono;
+  SpeakerArrangement mono = SpeakerArr::kMono, stereo = SpeakerArr::kStereo;
+  CHECK(processor->setBusArrangements(&mono, 1, &stereo, 1) == kResultFalse);
+  CHECK(component->getState(nullptr) == kResultFalse &&
+        component->setState(nullptr) == kResultFalse);
   CHECK(processor->setBusArrangements(&mono, 1, &mono, 1) == kResultOk);
   ProcessSetup setup{kRealtime, kSample32, frames, 48000.};
   for (double rate : unsupported) {
@@ -677,6 +1073,9 @@ void testVst(Module &m) {
   block.inputs = &in;
   block.outputs = &out;
   block.numInputs = block.numOutputs = 1;
+  CHECK(processor->setupProcessing(setup) == kResultFalse);
+  CHECK(processor->getTailSamples() == 1536);
+  checkVstBlocks(processor, block, buf);
   ParameterChanges changes;
   int32 index = 0;
   auto q = changes.addParameterData(103, index);
@@ -708,7 +1107,11 @@ void testVst(Module &m) {
   auto view = ctrl->createView(ViewType::kEditor);
   CHECK(view);
   for (int i = 0; i < 2; i++) {
+    CHECK(view->attached(m.native(), "other") == kResultFalse);
+    CHECK(view->attached(nullptr, m.type) == kResultFalse);
     CHECK(view->attached(m.native(), m.type) == kResultOk);
+    CHECK(view->attached(m.native(), m.type) == kResultFalse);
+    checkVstSize(view);
     m.verify();
 #ifdef __APPLE__
     NSScrollView *scroll = (NSScrollView *)m.parent.subviews[0];
@@ -738,6 +1141,16 @@ void testVst(Module &m) {
       EXPECT(statusIs(panel, @"Standby", @"待機中"));
     } else {
       EXPECT(statusIs(panel, @"Standby", @"待機中"));
+      MemoryStream empty;
+      double previous = ctrl->getParamNormalized(102);
+      CHECK(ctrl->setComponentState(&empty) == kResultFalse);
+      CHECK(statusIs(panel, @"Restore failed · Settings kept",
+                     @"復元失敗 · 元の設定を維持"));
+      CHECK(ctrl->getParamNormalized(102) == previous);
+      CHECK(s.seek(0, IBStream::kIBSeekSet, nullptr) == kResultOk &&
+            ctrl->setComponentState(&s) == kResultOk);
+      [panel.timer fire];
+      CHECK([panel.subviews[5].accessibilityValue doubleValue] == 0);
     }
 #endif
     CHECK(view->removed() == kResultOk);
@@ -814,6 +1227,185 @@ void testVst(Module &m) {
 #endif
 }
 #ifdef __APPLE__
+void checkEditor(AudioUnit au, NSView *panel) {
+  NSView *bypass = panel.subviews[0], *slider = panel.subviews[1],
+         *reset = panel.subviews[2], *meter = panel.subviews[9];
+  for (NSView *item in panel.subviews) {
+    CHECK(item.isAccessibilityElement && item.accessibilityLabel.length);
+    bool interactive = [panel.subviews indexOfObject:item] < 9;
+    CHECK(item.acceptsFirstResponder == interactive &&
+          item.canBecomeKeyView == interactive);
+  }
+  CHECK([slider.accessibilityRole isEqualToString:NSAccessibilitySliderRole]);
+  CHECK([reset.accessibilityRole isEqualToString:NSAccessibilityButtonRole]);
+  CHECK([bypass.accessibilityRole isEqualToString:NSAccessibilityCheckBoxRole]);
+  CHECK(
+      [meter.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole]);
+  CHECK([meter.accessibilityValue isEqual:meter.accessibilityValueDescription]);
+  CHECK([slider.accessibilityMinValue doubleValue] == -3 &&
+        [slider.accessibilityMaxValue doubleValue] == 3);
+  CHECK(![slider accessibilityPerformPress] &&
+        ![reset accessibilityPerformIncrement] &&
+        ![meter accessibilityPerformPress]);
+  auto verify = [&](double value) {
+    float actual;
+    CHECK(!AudioUnitGetParameter(au, 100, 0, 0, &actual));
+    CHECK(std::abs(actual - value) < 1e-6 &&
+          std::abs([slider.accessibilityValue doubleValue] - value) < 1e-6);
+  };
+  CHECK([slider becomeFirstResponder]);
+  [slider setAccessibilityValue:@2.5];
+  [slider setAccessibilityValue:[NSNull null]];
+  verify(2.5);
+  CHECK([slider accessibilityPerformDecrement]);
+  verify(2.4);
+  CHECK([reset accessibilityPerformPress]);
+  verify(0);
+  for (NSNumber *value in @[ @YES, @YES, @NO ]) {
+    [bypass setAccessibilityValue:value];
+    float actual;
+    CHECK(!AudioUnitGetParameter(au, 104, 0, 0, &actual) &&
+          actual == value.floatValue);
+    CHECK([bypass.accessibilityValue isEqual:value]);
+  }
+
+  // Direct method calls on an unattached view. No window or system input.
+  CHECK(!panel.window);
+  HostInput *input = [HostInput new];
+  NSEvent *event = (NSEvent *)(id)input;
+  auto key = [&](NSView *item, unsigned short code, bool fine = false) {
+    input.keyCode = code;
+    input.modifierFlags = fine ? NSEventModifierFlagShift : 0;
+    [item keyDown:event];
+    [item keyUp:event];
+  };
+  key(slider, 126);
+  verify(.1);
+  key(slider, 125, true);
+  verify(.09);
+  key(slider, 116);
+  verify(1.09);
+  key(slider, 121);
+  verify(.09);
+  key(slider, 115);
+  verify(-3);
+  key(slider, 119);
+  verify(3);
+  key(reset, 49);
+  verify(0);
+
+  auto point = [&](double x) {
+    input.locationInWindow =
+        [panel convertPoint:NSMakePoint(x, 120) toView:nil];
+  };
+  point(456);
+  [slider mouseDown:event];
+  point(524);
+  [slider mouseDragged:event];
+  verify(1);
+  input.keyCode = 53;
+  [slider keyDown:event];
+  [slider mouseUp:event];
+  verify(0);
+
+  point(320);
+  [slider mouseDown:event];
+  verify(-2);
+  [panel lost:nil];
+  point(524);
+  [slider mouseDragged:event];
+  [slider mouseUp:event];
+  verify(-2);
+  CHECK([slider resignFirstResponder]);
+
+  // Releasing outside a reset button must not activate it.
+  auto center = [reset convertPoint:NSMakePoint(20, 20) toView:nil];
+  input.locationInWindow = center;
+  [reset mouseDown:event];
+  point(456);
+  [reset mouseUp:event];
+  verify(-2);
+  input.locationInWindow = center;
+  [reset mouseDown:event];
+  [reset mouseUp:event];
+  verify(0);
+}
+
+void checkAuRecall(AudioUnit au, NSView *panel) {
+  CFPropertyListRef data = nullptr;
+  UInt32 size = sizeof(data);
+  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &data,
+                              &size));
+  NSDictionary *preset = CFBridgingRelease(data);
+  auto restore = [&](NSDictionary *dict) {
+    CFPropertyListRef state = (__bridge CFPropertyListRef)dict;
+    return AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, &state,
+                                sizeof(state));
+  };
+  NSView *slider = panel.subviews[1];
+  [slider setAccessibilityValue:@2];
+  NSMutableDictionary *bad = [preset mutableCopy];
+  bad[@"manufacturer"] = @0;
+  CHECK(restore(bad) == kAudioUnitErr_InvalidPropertyValue);
+  bad = [preset mutableCopy];
+  bad[@"data"] = [preset[@"data"] subdataWithRange:NSMakeRange(0, 67)];
+  CHECK(restore(bad) == kAudioUnitErr_InvalidPropertyValue);
+  CHECK(statusIs(panel, @"Restore failed · Settings kept",
+                 @"復元失敗 · 元の設定を維持"));
+  float actual;
+  CHECK(!AudioUnitGetParameter(au, 100, 0, 0, &actual) && actual == 2);
+  CHECK([slider.accessibilityValue doubleValue] == 2);
+  [slider emit:1 event:nil value:592];
+  CHECK(restore(preset) == noErr);
+  [panel.timer fire];
+  [slider emit:2 event:nil value:660];
+  [slider emit:4 event:nil value:660];
+  CHECK(!AudioUnitGetParameter(au, 100, 0, 0, &actual) && actual == 0);
+  CHECK([slider.accessibilityValue doubleValue] == 0);
+}
+
+void checkAuParameters(AudioUnit au) {
+  Float64 tail = 0;
+  UInt32 size = sizeof(tail);
+  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_TailTime, 0, 0, &tail,
+                              &size) &&
+        std::abs(tail - .032) < 1e-9);
+  AudioUnitParameterInfo info{};
+  size = sizeof(info);
+  CHECK(AudioUnitGetProperty(au, kAudioUnitProperty_ParameterInfo, 0, 99, &info,
+                             &size) == kAudioUnitErr_InvalidParameter);
+  float actual;
+  CHECK(AudioUnitGetParameter(au, 99, 0, 0, &actual) ==
+        kAudioUnitErr_InvalidParameter);
+  CHECK(AudioUnitSetParameter(au, 99, 0, 0, 1, 0) ==
+        kAudioUnitErr_InvalidParameter);
+  CHECK(AudioUnitSetParameter(au, 103, 0, 0, NAN, 0) ==
+        kAudioUnitErr_InvalidParameterValue);
+  CHECK(!AudioUnitGetParameter(au, 103, 0, 0, &actual) && actual == -6);
+  AudioUnitParameterEvent invalid{};
+  invalid.eventType = kParameterEvent_Ramped;
+  invalid.parameter = 104;
+  invalid.eventValues.ramp = {0, 8, 0, 1};
+  CHECK(AudioUnitScheduleParameters(au, &invalid, 1) == kAudio_ParamError);
+  invalid.parameter = 103;
+  invalid.eventType = kParameterEvent_Immediate;
+  invalid.eventValues.immediate = {UINT32_MAX, 1};
+  CHECK(AudioUnitScheduleParameters(au, &invalid, 1) == kAudio_ParamError);
+
+  AudioUnitParameterEvent ignored[3]{};
+  ignored[0].parameter = 99;
+  ignored[1].parameter = 103;
+  ignored[1].eventType = kParameterEvent_Immediate;
+  ignored[1].eventValues.immediate = {0, NAN};
+  ignored[2].parameter = 103;
+  ignored[2].eventType = kParameterEvent_Ramped;
+  ignored[2].eventValues.ramp = {0, 8, NAN, 1};
+  CHECK(!AudioUnitScheduleParameters(au, ignored, 1));
+  for (unsigned j : {1u, 2u})
+    CHECK(AudioUnitScheduleParameters(au, &ignored[j], 1) ==
+          kAudioUnitErr_InvalidParameterValue);
+}
+
 void testAU(Module &m) {
   AudioComponentDescription desc{'aufx', 'LvFm', 'Smnl', 0, 0};
   auto factory = reinterpret_cast<AudioComponentFactoryFunction>(
@@ -849,11 +1441,14 @@ void testAU(Module &m) {
   CHECK(!set(1) && !set(2));
   struct Pull : Buffers {
     AudioUnit requestReset = nullptr;
+    bool silent = false;
   } buf;
   AURenderCallbackStruct cb{
-      [](void *c, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32,
-         UInt32 frames, AudioBufferList *b) -> OSStatus {
+      [](void *c, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *,
+         UInt32, UInt32 frames, AudioBufferList *b) -> OSStatus {
         auto &buf = *static_cast<Pull *>(c);
+        if (buf.silent)
+          *flags |= kAudioUnitRenderAction_OutputIsSilence;
         if (buf.requestReset) {
           auto unit = buf.requestReset;
           buf.requestReset = nullptr;
@@ -877,6 +1472,7 @@ void testAU(Module &m) {
                               &cb, sizeof(cb)));
   CHECK(!AudioUnitSetParameter(au, 103, 0, 0, -6., 0) &&
         !prepare([&] { return AudioUnitInitialize(au); }));
+  checkAuParameters(au);
   Float64 latency = 1;
   UInt32 size = sizeof(latency);
   CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_Latency, 0, 0, &latency,
@@ -906,6 +1502,9 @@ void testAU(Module &m) {
     // The concurrency fixture allocates its own worker and waits in the mock.
     CHECK(!(buf.requestReset ? call() : measured(call)));
     CHECK(b.mBuffers[0].mData == buf.out);
+    if (buf.silent)
+      CHECK((flags & kAudioUnitRenderAction_OutputIsSilence) &&
+            buf.y == Samples{});
   };
   for (int i = 0; i < 16; i++)
     render(i);
@@ -922,6 +1521,11 @@ void testAU(Module &m) {
   UInt32 direct = 1;
   CHECK(!AudioUnitSetProperty(au, kAudioUnitProperty_BypassEffect, 0, 0,
                               &direct, sizeof(direct)));
+  UInt32 bypass = 0;
+  size = sizeof(bypass);
+  CHECK(!AudioUnitGetProperty(au, kAudioUnitProperty_BypassEffect, 0, 0,
+                              &bypass, &size) &&
+        bypass == 1);
   for (int i = 28; i < 36; i++)
     render(i);
   buf.check(1.);
@@ -996,8 +1600,20 @@ void testAU(Module &m) {
       [panel.subviews[1] emit:2 event:nil value:524];
       [panel.subviews[1] emit:4 event:nil value:524];
       EXPECT(!AudioUnitGetParameter(au, 100, 0, 0, &actual) && actual == 1.f);
+      if (i == 1) {
+        CHECK([provider interfaceVersion] == 0 &&
+              [[(NSObject *)provider description]
+                  isEqualToString:@"Live Formant"]);
+        checkEditor(au, panel);
+        checkAuRecall(au, panel);
+      }
     }
+  buf.silent = true;
+  CHECK(!AudioUnitReset(au, 0, 0));
+  buf.y.fill(.5f);
+  render(105);
   CHECK(!AudioUnitUninitialize(au));
+  CHECK(AudioUnitScheduleParameters(au, &ev, 1) == kAudioUnitErr_Uninitialized);
   fmt.mSampleRate = 32000;
   CHECK(set(2) == kAudioUnitErr_FormatNotSupported);
   @autoreleasepool {

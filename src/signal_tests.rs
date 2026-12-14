@@ -225,3 +225,29 @@ fn varying_filters() {
         assert_eq!(moved, [true, true]);
     }
 }
+
+#[test]
+fn approaching_formants_preserve_a_common_shift_ratio() {
+    let close = [900., 999.];
+    assert_eq!(destinations(close, [3., -2.]), (close, [0.; 2]));
+    let source = [850., 1050.];
+    for requested in [[3., -3.], [2., -1.], [0., -3.]] {
+        let (centers, applied) = destinations(source, requested);
+        // Search the whole 1/256 grid, independently of the bisection.
+        let expected = (0..=256)
+            .rev()
+            .find_map(|k| {
+                let ratio = f64::from(k) / 256.;
+                let hz = |i: usize| source[i] * 2_f64.powf(requested[i] * ratio / 12.);
+                (hz(1) - hz(0) >= 100.).then_some(ratio)
+            })
+            .unwrap();
+        assert!(expected > 0. && expected < 1.);
+        assert_eq!(applied, requested.map(|s| s * expected));
+        assert!(centers[1] - centers[0] >= 100.);
+        for j in 0..2 {
+            let measured = 12. * (centers[j] / source[j]).log2();
+            assert!((measured - applied[j]).abs() < 1e-12);
+        }
+    }
+}
