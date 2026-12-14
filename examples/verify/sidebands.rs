@@ -1,5 +1,6 @@
 //! Inspect complete cycles of the steady fixtures, independently of the pitch grid.
 use super::{R, TAU};
+use std::collections::BTreeSet;
 
 const N: usize = R * 2 / 5;
 const BIN_HZ: f64 = R as f64 / N as f64;
@@ -42,20 +43,55 @@ pub struct Spectrum {
 }
 
 pub struct Reading {
-    hz: f64,
+    bin: Option<usize>,
+    step: usize,
     pub peak_db: f64,
     pub total_db: f64,
 }
 
 impl Reading {
     pub fn frequency(&self) -> String {
-        // Roundoff can move the largest residual to an unrelated bin.
-        if self.peak_db < -240. {
-            "n/a".to_owned()
-        } else {
-            self.hz.to_string()
+        self.bin
+            .map_or_else(|| "n/a".into(), |bin| (bin as f64 * BIN_HZ).to_string())
+    }
+
+    pub fn nearest_offset(&self) -> String {
+        let Some(bin) = self.bin else {
+            return "n/a".into();
+        };
+        // At a midpoint use the higher multiple, giving a negative offset.
+        let nearest = (bin + self.step / 2) / self.step * self.step;
+        ((bin as f64 - nearest as f64) * BIN_HZ).to_string()
+    }
+}
+
+// The nearest multiple need not be the one that produced a sideband.
+// Count each separation once per case, even when both signs match.
+pub fn report_offsets(cascade: bool, readings: &[Reading]) {
+    let mut counts = vec![0; N / 2 + 1];
+    let mut visible = 0;
+    for reading in readings {
+        let Some(bin) = reading.bin else { continue };
+        visible += 1;
+        let offsets: BTreeSet<_> = (0..=N / 2)
+            .step_by(reading.step)
+            .map(|center| center.abs_diff(bin))
+            .collect();
+        for offset in offsets {
+            counts[offset] += 1;
         }
     }
+    let hits = *counts.iter().max().unwrap();
+    let common = if hits == 0 {
+        "n/a".into()
+    } else {
+        let bin = counts.iter().position(|&count| count == hits).unwrap();
+        (bin as f64 * BIN_HZ).to_string()
+    };
+    println!(
+        "sideband_offsets cascade={cascade} common_abs_hz={common} matches={hits}/{visible} omitted={}",
+        readings.len() - visible
+    );
 }
 
 impl Spectrum {
@@ -82,6 +118,7 @@ impl Spectrum {
             if depth == 0. {
                 assert!(m.total_db < -120.);
                 assert_eq!(m.frequency(), "n/a");
+                assert_eq!(m.nearest_offset(), "n/a");
             } else {
                 let amplitude = |hz: f64| {
                     let (re, im) = spectrum.bins[(hz / BIN_HZ) as usize];
@@ -90,11 +127,21 @@ impl Spectrum {
                 for hz in [130., 170.] {
                     assert!((amplitude(hz) / amplitude(150.) - 0.05).abs() < 1e-6);
                 }
-                assert!(m.hz == 130. || m.hz == 170.);
+                assert!(matches!(
+                    (m.frequency().as_str(), m.nearest_offset().as_str()),
+                    ("130", "-20") | ("170", "20")
+                ));
                 assert!((m.peak_db - 20. * 0.05f64.log10()).abs() < 1e-4);
                 assert!((m.total_db - 10. * 0.005f64.log10()).abs() < 1e-4);
             }
         }
+        // At 190 Hz the f32 rounding residual falls outside the harmonic bins.
+        let tone: Vec<_> = (0..N)
+            .map(|i| (TAU * 190. * i as f64 / R as f64).sin() as f32)
+            .collect();
+        let rounded = spectrum.measure(&tone, 190.);
+        assert_eq!(rounded.frequency(), "n/a");
+        assert_eq!(rounded.nearest_offset(), "n/a");
         spectrum
     }
 
@@ -109,7 +156,7 @@ impl Spectrum {
         );
         let mut peak = [0f64; 2];
         let mut power = [0.; 2];
-        let mut hz = 0.;
+        let mut bin = 0;
         for (i, &(re, im)) in self.bins[..=N / 2].iter().enumerate().skip(1) {
             // Omit DC. Nyquist has no negative-frequency partner.
             let p = (re * re + im * im) * if i == N / 2 { 1. } else { 2. };
@@ -118,14 +165,19 @@ impl Spectrum {
             if p > peak[group] {
                 peak[group] = p;
                 if group == 1 {
-                    hz = i as f64 * BIN_HZ;
+                    bin = i;
                 }
             }
         }
         assert!(peak[0] > 0. && power.iter().all(|v| v.is_finite()));
+        let peak_db = 10. * (peak[1] / peak[0]).log10();
+        // Half the f32 spacing at unity, expressed as an amplitude ratio in dB.
+        // Only hide the position. Keep both power ratios for every input.
+        let floor_db = 20. * (f64::from(f32::EPSILON) / 2.).log10();
         Reading {
-            hz,
-            peak_db: 10. * (peak[1] / peak[0]).log10(),
+            bin: (peak_db >= floor_db).then_some(bin),
+            step,
+            peak_db,
             total_db: 10. * (power[1] / power[0]).log10(),
         }
     }

@@ -188,6 +188,7 @@ fn main() {
     let mut spectrum = sidebands::Spectrum::checked();
     let mut passed = true;
     for cascade in [false, true] {
+        let mut wet_peaks = Vec::new();
         let mut worst = [0f64; 2];
         let mut cases = 0;
         let mut wins = 0;
@@ -211,14 +212,16 @@ fn main() {
                     let y = process(&input, s, -s);
                     let processed = spectrum.measure(&y, f);
                     println!(
-                        "sidebands cascade={cascade} f0={f} centers={centers:?} shift={s} dry_hz={} dry_peak_db={:.6} dry_total_db={:.6} wet_hz={} wet_peak_db={:.6} wet_total_db={:.6}",
+                        "sidebands cascade={cascade} f0={f} centers={centers:?} shift={s} dry_hz={} dry_peak_db={:.6} dry_total_db={:.6} wet_hz={} wet_peak_db={:.6} wet_total_db={:.6} wet_offset_hz={}",
                         original.frequency(),
                         original.peak_db,
                         original.total_db,
                         processed.frequency(),
                         processed.peak_db,
-                        processed.total_db
+                        processed.total_db,
+                        processed.nearest_offset()
                     );
+                    wet_peaks.push(processed);
                     let wet = hann(&y);
                     let a = error(&dry, &target, f);
                     let b = error(&wet, &target, f);
@@ -252,6 +255,7 @@ fn main() {
                 }
             }
         }
+        sidebands::report_offsets(cascade, &wet_peaks);
         assert_eq!(wins + ties + worse, cases);
         println!(
             "cascade={cascade} improvement={wins}/{cases} equal_error={ties} higher_error={worse} mean_db={:.4}->{:.4} high={}/{} max_grid_hz={:.4} max_period_hz={:.4}",
