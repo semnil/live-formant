@@ -37,5 +37,9 @@ jobs:
       - name: Build packaged effects and local test host
         timeout-minutes: 18
         run: cmake --build build --config Release --parallel 2
-      - name: Load packaged effects
+      - name: Load and time packaged effects
+        env:
+          LF_BENCH: "1"
         run: ctest --test-dir build -C Release --output-on-failure -j 1
+      - name: Verify and report callback timings
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-timings.py build/Testing/Temporary/LastTest.log
