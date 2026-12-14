@@ -263,14 +263,12 @@ fn set_tone(t: &mut Tracker, hz: f64, amplitude: f64) {
 // steady powers. Averaging dB or the detected centers gives a different step.
 #[test]
 fn correlation_step_precedes_log_power() {
-    // Cumulative weights from the seven observations in the signal contract.
+    // Cumulative weights from the five observations in the signal contract.
     let step = [
-        0.0761404952,
-        0.2073048425,
-        0.3949571531,
-        0.6050428469,
-        0.7926951575,
-        0.9238595048,
+        0.1782471155327182,
+        0.3829534854480777,
+        0.6170465145519222,
+        0.8217528844672817,
         1.,
     ];
     for rate in RATES {

@@ -6,16 +6,14 @@ const WINDOW: usize = 192;
 const LAGS: usize = 57;
 const TAPS: usize = 385;
 
-// Seven observations at 500 Hz. The symmetric Dolph-Chebyshev weights
+// Five observations at 500 Hz. The symmetric Dolph-Chebyshev weights
 // attenuate changes from 90 to 250 Hz on the analysis update clock.
-const CORR_WEIGHTS: [f64; 7] = [
-    0.0761404952079771,
-    0.1311643472967324,
-    0.1876523106163333,
-    0.2100856937579144,
-    0.1876523106163333,
-    0.1311643472967324,
-    0.0761404952079771,
+const CORR_WEIGHTS: [f64; 5] = [
+    0.1782471155327182,
+    0.2047063699153595,
+    0.2340930291038445,
+    0.2047063699153595,
+    0.1782471155327182,
 ];
 
 struct Tracker {
