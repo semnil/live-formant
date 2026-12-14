@@ -6,6 +6,18 @@ const WINDOW: usize = 192;
 const LAGS: usize = 57;
 const TAPS: usize = 385;
 
+// Seven observations at 500 Hz. The symmetric Dolph-Chebyshev weights
+// attenuate changes from 90 to 250 Hz on the analysis update clock.
+const CORR_WEIGHTS: [f64; 7] = [
+    0.0761404952079771,
+    0.1311643472967324,
+    0.1876523106163333,
+    0.2100856937579144,
+    0.1876523106163333,
+    0.1311643472967324,
+    0.0761404952079771,
+];
+
 struct Tracker {
     rate: f64,
     divisor: usize,
@@ -24,6 +36,8 @@ struct Tracker {
     window: [[f64; WINDOW]; 2],
     energy: [f64; WINDOW],
     power: f64,
+    past_corr: [[f64; LAGS]; CORR_WEIGHTS.len() - 1],
+    have_corr: bool,
     level: [f64; BINS],
     center: [f64; 2],
     confidence: [f64; 2],
@@ -88,6 +102,8 @@ impl Tracker {
             window: [[0.; WINDOW]; 2],
             energy: [0.; WINDOW],
             power: 0.,
+            past_corr: [[0.; LAGS]; CORR_WEIGHTS.len() - 1],
+            have_corr: false,
             level: [0.; BINS],
             center: [600., 1800.],
             confidence: [0.; 2],
@@ -105,6 +121,7 @@ impl Tracker {
         self.update = 8;
         self.power = 0.;
         self.previous = [0.; 2];
+        self.have_corr = false;
         self.level = [0.; BINS];
         self.center = [600., 1800.];
         self.confidence = [0.; 2];
@@ -143,11 +160,32 @@ impl Tracker {
         self.measure();
         true
     }
+    fn average_corr(&mut self, current: [f64; LAGS]) -> [f64; LAGS] {
+        // Seed all lags at once so the first valid window needs no warm-up.
+        if !self.have_corr {
+            self.past_corr.fill(current);
+            self.have_corr = true;
+            return current;
+        }
+        let mut mean = [0.; LAGS];
+        for (row, weight) in std::iter::once(&current)
+            .chain(&self.past_corr)
+            .zip(CORR_WEIGHTS)
+        {
+            for i in 0..self.lags {
+                mean[i] += weight * row[i];
+            }
+        }
+        self.past_corr.copy_within(..CORR_WEIGHTS.len() - 2, 1);
+        self.past_corr[0] = current;
+        mean
+    }
     fn measure(&mut self) {
         self.quiet = self.energy[..self.size].iter().sum::<f64>()
             < 1e-7 * (self.size * self.divisor * self.channels) as f64;
         self.confidence = [0.; 2];
         if self.quiet {
+            self.have_corr = false;
             return;
         }
         let mut corr = [0.; LAGS];
@@ -161,8 +199,10 @@ impl Tracker {
             }
         }
         if corr[0] <= 1e-60 {
+            self.have_corr = false;
             return;
         }
+        let corr = self.average_corr(corr);
         let mut db = [0.; BINS];
         let mut sum = 0.;
         let mut log = 0.;

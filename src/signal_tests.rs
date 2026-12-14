@@ -251,3 +251,86 @@ fn approaching_formants_preserve_a_common_shift_ratio() {
         }
     }
 }
+
+fn set_tone(t: &mut Tracker, hz: f64, amplitude: f64) {
+    t.energy.fill(amplitude * amplitude / 2.);
+    for (i, x) in t.window[0].iter_mut().enumerate() {
+        *x = amplitude * (TAU * hz * i as f64 / t.rate).sin();
+    }
+}
+
+// Compare an actual change of spectrum with a linear blend of the two
+// steady powers. Averaging dB or the detected centers gives a different step.
+#[test]
+fn correlation_step_precedes_log_power() {
+    // Cumulative weights from the seven observations in the signal contract.
+    let step = [
+        0.0761404952,
+        0.2073048425,
+        0.3949571531,
+        0.6050428469,
+        0.7926951575,
+        0.9238595048,
+        1.,
+    ];
+    for rate in RATES {
+        let mut t = Tracker::new(rate, 1).unwrap();
+        set_tone(&mut t, 500., 1.);
+        t.measure();
+        let from = t.level;
+        set_tone(&mut t, 700., 1.);
+        let mut reference = Tracker::new(rate, 1).unwrap();
+        set_tone(&mut reference, 700., 1.);
+        reference.measure();
+        let to = reference.level;
+        let mut expected = from;
+        for weight in step {
+            t.measure();
+            for i in [20, 24, 28] {
+                let power =
+                    (1. - weight) * 10f64.powf(from[i] / 10.) + weight * 10f64.powf(to[i] / 10.);
+                expected[i] = 0.6 * expected[i] + 0.4 * (10. * power.log10());
+                assert!(
+                    (t.level[i] - expected[i]).abs() < 1e-8,
+                    "{rate} Hz, bin {i}, weight {weight}: {} vs {}",
+                    t.level[i],
+                    expected[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn correlation_history_starts_fresh_after_gaps() {
+    for rate in RATES {
+        let check = |gap: fn(&mut Tracker), blend: f64| {
+            let mut t = Tracker::new(rate, 1).unwrap();
+            set_tone(&mut t, 500., 1.);
+            t.measure();
+            let previous = t.level[20];
+            gap(&mut t);
+            assert_eq!(t.confidence, [0.; 2]);
+            set_tone(&mut t, 500., 0.5);
+            t.measure();
+            let expected = previous - blend * 20. * 2f64.log10();
+            assert!((t.level[20] - expected).abs() < 1e-10, "{rate} Hz");
+        };
+        // A reset also clears the log-power smoother. Gaps preserve it.
+        check(Tracker::clear, 1.);
+        check(
+            |t| {
+                t.energy.fill(0.);
+                t.measure();
+            },
+            0.4,
+        );
+        check(
+            |t| {
+                t.window[0].fill(0.);
+                t.measure();
+            },
+            0.4,
+        );
+    }
+}
