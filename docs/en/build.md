@@ -14,6 +14,8 @@ cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure -j 1
 ```
 
+If files in `build/plugins` are missing or older than their inputs, repeat `cmake --build build --config Release --parallel 2`. The default build restores the affected plug-ins and license files. On macOS, Ninja rebuilds the bundle as a unit. The default Unix Makefiles generator checks the executable, `Info.plist` and `_CodeSignature/CodeResources` separately. Both generators sign the affected bundle after copying the required files. An unchanged build can still check Rust dependencies and SDK sources, but skips copying and signing.
+
 [Kit definitions](../../cmake/Kits.cmake) pin the VST3 SDK 3.8.1, AudioUnitSDK 1.4.0 and CLAP 1.2.11 by commit and archive digest. CMake populates `build/kits`. To use an existing unpacked set, supply `-DLF_SDK_DIR=<directory>` with the same layout. Use a fresh directory after changing revisions. [Cargo.lock](../../Cargo.lock) pins the Rust dependency versions. On macOS, maintainers with bindgen-cli 0.72.1 and cbindgen 0.29.2 can run `sh scripts/check-bindings.sh` to compare the generated interfaces with the checked-in ones.
 
 ## Verify a distribution archive
