@@ -52,7 +52,7 @@ A local Apple silicon build on macOS 27.2.1 passed the test host's audio, state,
 | Maximum absolute F0 error across 160 cases | 0.00 Hz on the 0.01 Hz grid and 0.0029 Hz by waveform repetition |
 | Settling across 48 changes | Middle pair 25 and 25 ms, median 25 ms, maximum 30 ms |
 
-The four regressions in the second family are a limitation for higher voices. The estimates can follow a single harmonic. Listen at the intended pitch and compare at matched loudness before using the effect on air.
+Of the four cases without improvement, both 225 Hz cases with centers at 320 and 2350 Hz returned the original samples at shifts of −2 and +2 semitones. The other two had higher error at 315 Hz. With centers at 320 and 2350 Hz and a −2 semitone first shift, error rose from 2.944 to 2.975 dB. With centers at 560 and 1150 Hz and a +2 semitone first shift, it rose from 4.273 to 4.936 dB. Listen at the intended pitch and compare at matched loudness before using the effect on air.
 
 ---
 

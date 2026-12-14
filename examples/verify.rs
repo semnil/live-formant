@@ -188,6 +188,8 @@ fn main() {
         let mut worst = [0f64; 2];
         let mut cases = 0;
         let mut wins = 0;
+        let mut ties = 0;
+        let mut worse = 0;
         let (mut before, mut after) = (0., 0.);
         let mut high = (0, 0);
         let (freq, profiles, amount) = if cascade {
@@ -216,7 +218,17 @@ fn main() {
                         )
                     }
                     cases += 1;
-                    wins += i32::from(b < a);
+                    assert!(a.is_finite() && b.is_finite());
+                    if b < a {
+                        wins += 1;
+                    } else {
+                        ties += i32::from(b == a);
+                        worse += i32::from(b > a);
+                        println!(
+                            "timbre f={f} centers={centers:?} shift={s} dry_db={a:.6} wet_db={b:.6} identical_samples={}",
+                            input == y
+                        );
+                    }
                     before += a;
                     after += b;
                     if f >= 225. {
@@ -226,8 +238,9 @@ fn main() {
                 }
             }
         }
+        assert_eq!(wins + ties + worse, cases);
         println!(
-            "cascade={cascade} improvement={wins}/{cases} mean_db={:.4}->{:.4} high={}/{} max_grid_hz={:.4} max_period_hz={:.4}",
+            "cascade={cascade} improvement={wins}/{cases} equal_error={ties} higher_error={worse} mean_db={:.4}->{:.4} high={}/{} max_grid_hz={:.4} max_period_hz={:.4}",
             before / cases as f64,
             after / cases as f64,
             high.0,
