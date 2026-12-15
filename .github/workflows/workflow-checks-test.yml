@@ -1,0 +1,27 @@
+name: Test dependency updates
+on:
+  pull_request:
+    paths:
+      - .github/dependabot.yml
+      - .github/workflows/dependabot-auto-merge.yml
+      - .github/workflows/workflow-checks-test.yml
+      - .github/tests/dependabot-auto-merge-test.sh
+permissions:
+  contents: read
+jobs:
+  workflow-checks-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check dependency sources and daily schedule
+        run: |
+          yq -o=json .github/dependabot.yml | jq -e '
+            .version == 2 and
+            ([.updates[] | [.["package-ecosystem"], .directory]] | sort) ==
+              [["cargo", "/"], ["github-actions", "/"], ["pip", "/tests"]] and
+            all(.updates[]; .schedule == {interval: "cron", cronjob: "0 0 * * *", timezone: "Asia/Tokyo"})'
+      - name: Test auto-merge decisions with a local GitHub CLI substitute
+        run: bash .github/tests/dependabot-auto-merge-test.sh

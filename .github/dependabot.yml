@@ -1,0 +1,20 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: cron
+      cronjob: "0 0 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: cron
+      cronjob: "0 0 * * *"
+      timezone: Asia/Tokyo
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: cron
+      cronjob: "0 0 * * *"
+      timezone: Asia/Tokyo
