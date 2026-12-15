@@ -39,6 +39,12 @@ python3 -B scripts/check_rebuild.py build
 python3 scripts/package.py build dist
 ```
 
+## 依存パッケージの更新
+
+[Dependabot](../../.github/dependabot.yml) は毎日日本時間の午前0時に、Cargo、GitHub Actions、[テスト用ホストの Python パッケージ](../../tests/host-requirements.txt)の更新を確認します。[自動マージの処理](../../.github/workflows/dependabot-auto-merge.yml)は、Dependabot の署名確認済みのコミットが1つだけで、更新がパッチかマイナーの場合に限り、自動マージを有効にします。メジャー更新や種類を判定できない変更は人が確認します。
+
+`main` へのプルリクエストでは `native (macos-15)`、`native (windows-2025)`、`codecov/project`、`auto-merge` を必須にします。最初の2つはプラグインのビルドとテストです。`GITHUB_TOKEN` でマージすると、push 時の処理は起動しません。リリースには、その後の `main` で次の push 時の検査に合格したコミットを使います。
+
 ## リリースの下書きを作る
 
 `main` で [Prepare a draft release](../../.github/workflows/release.yml) を選び、`Cargo.toml` の版に対応するタグ（例 `v0.1.0`）を入力します。予行では `create_draft` をオフにします。選んだコミットが `main` の先頭で、ビルド、メモリ、測定、配布物の各試験が push 時に成功し、同じ版のタグやリリースがないことが条件です。配布処理のスクリプトを変更する PR では、試験用データと新しくビルドした配布物で予行します。
