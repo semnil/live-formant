@@ -43,6 +43,8 @@ python3 scripts/package.py build dist
 
 [Dependabot](../../.github/dependabot.yml) checks Cargo, GitHub Actions and the [Python host packages](../../tests/host-requirements.txt) daily at midnight in Tokyo. The [auto-merge job](../../.github/workflows/dependabot-auto-merge.yml) enables automatic merging only for a patch or minor update in a single verified Dependabot commit. Major updates and unclassified changes need manual review.
 
+Group version updates to `windows` and `windows-numerics` in one pull request when both are available. The editor and Direct2D must use the same `Vector2` type.
+
 Require `native (macos-15)`, `native (windows-2025)`, `codecov/project` and `auto-merge` for pull requests to `main`. The first two jobs build and test the plug-ins. A merge made with `GITHUB_TOKEN` does not start the push workflows. Prepare a release from a subsequent `main` commit that passes the push checks below.
 
 ## Prepare a draft release

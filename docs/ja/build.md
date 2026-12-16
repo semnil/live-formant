@@ -43,6 +43,8 @@ python3 scripts/package.py build dist
 
 [Dependabot](../../.github/dependabot.yml) は毎日日本時間の午前0時に、Cargo、GitHub Actions、[テスト用ホストの Python パッケージ](../../tests/host-requirements.txt)の更新を確認します。[自動マージの処理](../../.github/workflows/dependabot-auto-merge.yml)は、Dependabot の署名確認済みのコミットが1つだけで、更新がパッチかマイナーの場合に限り、自動マージを有効にします。メジャー更新や種類を判定できない変更は人が確認します。
 
+`windows` と `windows-numerics` の両方に更新があるときは、1つのプルリクエストにまとめます。エディターと Direct2D で同じ `Vector2` 型を使う必要があります。
+
 `main` へのプルリクエストでは `native (macos-15)`、`native (windows-2025)`、`codecov/project`、`auto-merge` を必須にします。最初の2つはプラグインのビルドとテストです。`GITHUB_TOKEN` でマージすると、push 時の処理は起動しません。リリースには、その後の `main` で次の push 時の検査に合格したコミットを使います。
 
 ## リリースの下書きを作る
