@@ -52,10 +52,7 @@ struct Panel {
     ja: bool,
 }
 fn point(x: f64, y: f64) -> Vector2 {
-    Vector2 {
-        X: x as f32,
-        Y: y as f32,
-    }
+    Vector2::new(x as f32, y as f32)
 }
 fn color(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {

@@ -16,12 +16,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check dependency sources and daily schedule
+      - name: Check dependency sources, Windows grouping and daily schedule
         run: |
           yq -o=json .github/dependabot.yml | jq -e '
             .version == 2 and
             ([.updates[] | [.["package-ecosystem"], .directory]] | sort) ==
               [["cargo", "/"], ["github-actions", "/"], ["pip", "/tests"]] and
+            (.updates[] | select(.["package-ecosystem"] == "cargo") | .groups) ==
+              {"windows-bindings": {patterns: ["windows", "windows-numerics"]}} and
             all(.updates[]; .schedule == {interval: "cron", cronjob: "0 0 * * *", timezone: "Asia/Tokyo"})'
       - name: Test auto-merge decisions with a local GitHub CLI substitute
         run: bash .github/tests/dependabot-auto-merge-test.sh
