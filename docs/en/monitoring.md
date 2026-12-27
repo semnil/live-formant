@@ -32,7 +32,9 @@ flowchart LR
 | Processing cost | Elapsed callback time for each block | Whether processing meets its deadline |
 | Monitor delay | Time difference between the input reference and the analog headphone output | What the speaker experiences through the electronic path |
 
-At a rate of `R` frames per second a block of `B` frames spans `1000 × B / R` milliseconds. At 48 kHz, 64 frames span 1.333 ms. One such input block and one output block account for 2.667 ms **if** the route queues exactly those blocks. Converters, driver safety buffers, the host mixer and other effects can add time. The analysis window does not enter this sum as a fixed delay.
+At `R` frames per second, a block of `B` frames lasts `1000 × B / R` milliseconds. At 48 kHz, a 64-frame block lasts 1.333 ms. If the signal waits for exactly one input block and one output block, those two waits add 2.667 ms.
+
+Converters, driver safety buffers, the host mixer and other effects can add more delay. Do not add the length of the analysis window to the fixed delay.
 
 ## End-to-end check
 
